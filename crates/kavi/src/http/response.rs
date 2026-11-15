@@ -8,6 +8,11 @@
 //! for an owned or streaming body. [`JsonResponse`] serializes application data;
 //! [`JsonResponse::try_into_response`] exposes serialization failures when needed.
 //! [`Redirect`] validates its location during construction.
+//! [`SseResponse`] produces server-sent events with optional inactivity keepalives.
+
+pub mod sse;
+
+pub use sse::SseResponse;
 
 use std::{borrow::Cow, convert::Infallible};
 

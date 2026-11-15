@@ -6,11 +6,12 @@
 //! [`HttpBody`], frames, collection types, and hints come from Vakya.
 //! [`Error`] is the body-source error, distinct from [`crate::Error`].
 
-pub use bytes::Bytes;
+pub use bytes::{Bytes, BytesMut};
 pub use vakya::body::{Body as HttpBody, BodyExt, CollectError, Collected, Frame, SizeHint, TrailerHint};
 pub use vakya::error::Error;
 
 use std::{
+    error::Error as StdError,
     future::{Future, poll_fn},
     ops::RangeBounds,
     pin::pin,
@@ -20,6 +21,8 @@ use std::{
 
 use karmaio::{buf::IoBuf, runtime::CancellationSource};
 use vakya::body::{BoxBody, Incoming, IncomingData};
+
+mod stream;
 
 /// Default payload ceiling and buffered extraction budget (2 MiB).
 ///
@@ -163,6 +166,42 @@ impl From<IncomingData> for BodyData {
     }
 }
 
+impl From<BytesMut> for BodyData {
+    /// Freezes owned mutable storage without copying its payload.
+    #[inline]
+    fn from(bytes: BytesMut) -> Self {
+        bytes.freeze().into()
+    }
+}
+
+impl From<Vec<u8>> for BodyData {
+    #[inline]
+    fn from(bytes: Vec<u8>) -> Self {
+        Bytes::from(bytes).into()
+    }
+}
+
+impl From<String> for BodyData {
+    #[inline]
+    fn from(text: String) -> Self {
+        Bytes::from(text).into()
+    }
+}
+
+impl From<&'static [u8]> for BodyData {
+    #[inline]
+    fn from(bytes: &'static [u8]) -> Self {
+        Bytes::from_static(bytes).into()
+    }
+}
+
+impl From<&'static str> for BodyData {
+    #[inline]
+    fn from(text: &'static str) -> Self {
+        text.as_bytes().into()
+    }
+}
+
 impl TryFrom<BodyData> for Bytes {
     type Error = BodyData;
 
@@ -184,6 +223,21 @@ impl TryFrom<BodyData> for IncomingData {
     fn try_from(data: BodyData) -> Result<Self, Self::Error> {
         match data.inner {
             DataKind::Incoming(incoming) => Ok(incoming),
+            _ => Err(data),
+        }
+    }
+}
+
+impl TryFrom<BodyData> for BytesMut {
+    type Error = BodyData;
+
+    /// Recovers unique mutable byte storage without copying.
+    ///
+    /// Shared, static, and native receive storage are returned unchanged.
+    #[inline]
+    fn try_from(data: BodyData) -> Result<Self, Self::Error> {
+        match data.inner {
+            DataKind::Bytes(bytes) => bytes.try_into_mut().map_err(BodyData::from),
             _ => Err(data),
         }
     }
@@ -235,30 +289,65 @@ impl Body {
         Self::from(BodyData::from(bytes))
     }
 
-    /// Creates a body from a Karmaio stream of frames.
+    /// Creates a data-only body from a fallible Karmaio stream.
     ///
-    /// Segments may be `Bytes`, `BodyData`, or native `IncomingData`. Data frames
-    /// precede at most one trailers frame. Exhaustion or errors terminate the body.
+    /// Chunks convert into [`BodyData`] without copying owned byte or native
+    /// storage. Empty chunks are valid. Exhaustion or an error terminates the
+    /// body; item-count hints are never interpreted as byte counts. This adapter
+    /// produces no trailers and pulls only when another frame is demanded.
+    /// A canceled frame wait follows the source stream's cancellation contract.
+    /// Use [`Self::from_frame_stream`] to preserve HTTP trailers.
     #[inline]
-    pub fn from_stream<S, D>(stream: S) -> Self
+    pub fn from_stream<S, D, E>(stream: S) -> Self
     where
-        S: karmaio::io::Stream<Item = Result<Frame<D>, Error>> + 'static,
-        D: IoBuf + Into<BodyData> + TryFrom<BodyData>,
+        S: karmaio::io::Stream<Item = Result<D, E>> + 'static,
+        D: Into<BodyData>,
+        E: Into<Box<dyn StdError + 'static>>,
     {
-        Self::new(vakya::body::StreamBody::new(stream))
+        Self::new(stream::DataStream::new(stream))
+    }
+
+    /// Creates a body from a fallible Karmaio stream of HTTP frames.
+    ///
+    /// Data frames precede at most one trailers frame. Exhaustion or errors
+    /// terminate the body. Payloads convert into [`BodyData`] without copying
+    /// owned byte or native storage. The source owns its cancellation behavior.
+    #[inline]
+    pub fn from_frame_stream<S, D, E>(stream: S) -> Self
+    where
+        S: karmaio::io::Stream<Item = Result<Frame<D>, E>> + 'static,
+        D: Into<BodyData>,
+        E: Into<Box<dyn StdError + 'static>>,
+    {
+        Self::new(vakya::body::StreamBody::new(stream::FrameStream(stream)))
+    }
+
+    /// Streams an owned Karmaio reader using 16 KiB chunks allocated on demand.
+    ///
+    /// Uses [`vakya::body::ReaderBody`], which retains a pending read across
+    /// canceled frame waits. Length is unknown and no trailers are produced.
+    /// Recovered unique buffers are recycled without copying. Use [`Self::new`]
+    /// with [`vakya::body::ReaderBody::with_chunk_size`] to customize chunk size,
+    /// or retain a concrete reader body to use its awaited `into_parts` recovery.
+    /// Dropping the erased body preserves buffer safety without certifying I/O
+    /// settlement or asynchronous producer cleanup.
+    #[inline]
+    pub fn from_reader<R: karmaio::io::AsyncRead + 'static>(reader: R) -> Self {
+        Self::new(vakya::body::ReaderBody::new(reader))
     }
 
     /// Erases a custom Vakya producer without copying its payload segments.
     ///
-    /// `Bytes`, `BodyData`, and `IncomingData` support conversion and recovery.
+    /// `Bytes`, `BytesMut`, `BodyData`, and `IncomingData` support conversion and recovery.
     /// Recycled segments are converted back to the producer's original data type.
     /// Custom producers and their frame-read futures are boxed; neither needs
     /// `Send` or `Sync`.
     #[inline]
     pub fn new<B>(body: B) -> Self
     where
-        B: HttpBody<Error = Error> + 'static,
+        B: HttpBody + 'static,
         B::Data: Into<BodyData> + TryFrom<BodyData>,
+        B::Error: Into<Box<dyn StdError + 'static>>,
     {
         Self::from_kind(BodyKind::Custom(BoxBody::new(CustomBody(body))))
     }
@@ -470,8 +559,9 @@ impl Default for Body {
 struct CustomBody<B>(B);
 impl<B> HttpBody for CustomBody<B>
 where
-    B: HttpBody<Error = Error>,
+    B: HttpBody,
     B::Data: Into<BodyData> + TryFrom<BodyData>,
+    B::Error: Into<Box<dyn StdError + 'static>>,
 {
     type Data = BodyData;
     type Error = Error;
@@ -481,6 +571,7 @@ where
             .next_frame()
             .await
             .map(|frame| frame.map(|frame| frame.map_data(Into::into)))
+            .map_err(Error::from_body)
     }
     #[inline]
     fn size_hint(&self) -> SizeHint {

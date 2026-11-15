@@ -403,6 +403,17 @@ fn connection_info(io: &TcpStream) -> io::Result<ConnectionInfo> {
 async fn drive_tcp(driver: Connection<impl Future<Output = TcpOutcome>>) -> ConnectionResult {
     match driver.run().await? {
         ConnectionOutcome::Closed => Ok(()),
+        ConnectionOutcome::Recovered(parts) => {
+            // The runner owns accepted sockets and never requests recovery.
+            // Still close a settled returned transport rather than detach it.
+            parts
+                .reader
+                .reunite(parts.writer)
+                .map_err(|_| io::Error::other("settled TCP connection could not be reunited"))?
+                .close()
+                .await?;
+            Ok(())
+        }
         ConnectionOutcome::Upgraded(io) => {
             let (reader, writer, _, _) = io.into_parts();
             let io = reader

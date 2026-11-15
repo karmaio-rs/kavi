@@ -17,6 +17,9 @@ use crate::http::{
 #[cfg(feature = "cookies")]
 use crate::http::cookies::CookieError;
 
+#[cfg(feature = "typed-headers")]
+use crate::http::extract::TypedHeaderError;
+
 /// A failure with an HTTP status, response headers, and an optional typed source.
 ///
 /// Fallible helpers and extractors can return typed errors. Controllers and
@@ -503,6 +506,14 @@ impl From<ParamError> for Error {
 impl From<QueryError> for Error {
     #[inline]
     fn from(source: QueryError) -> Self {
+        Self::with_status(StatusCode::BAD_REQUEST, source)
+    }
+}
+
+#[cfg(feature = "typed-headers")]
+impl From<TypedHeaderError> for Error {
+    #[inline]
+    fn from(source: TypedHeaderError) -> Self {
         Self::with_status(StatusCode::BAD_REQUEST, source)
     }
 }

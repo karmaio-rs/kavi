@@ -74,11 +74,7 @@ impl<'r, 's> FromRequestBody<'r, 's, MultipartLimits> for Multipart {
     type Error = MultipartError;
 
     async fn from_body(request: &'r Request, body: Body, limits: &'s MultipartLimits) -> Result<Self, Self::Error> {
-        let content_type = request
-            .headers()
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let content_type = super::content_type::value(request.headers());
         let boundary = parser::parse_boundary(content_type)?;
         let constraints = parser::Constraints::new()
             .field_count(limits.fields)

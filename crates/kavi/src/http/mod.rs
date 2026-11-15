@@ -8,6 +8,8 @@
 //! response cookies are queued; register `middleware::CookieMiddleware` so a
 //! dependency root that provides the cookie processor emits that queue.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
+//! With the `typed-headers` feature, `extract::TypedHeader` decodes headers
+//! using types from `typed_headers`.
 //! [`middleware`] provides built-in HTTP request and response policies.
 //!
 //! [`IntoResponse`] converts a value into a response so a controller can
@@ -28,6 +30,10 @@ pub mod body;
 #[cfg(feature = "cookies")]
 pub mod cookies;
 pub mod extract;
+#[cfg(feature = "typed-headers")]
+#[doc(inline)]
+pub use headers as typed_headers;
+mod content_type;
 mod metadata;
 pub mod middleware;
 pub mod multipart;

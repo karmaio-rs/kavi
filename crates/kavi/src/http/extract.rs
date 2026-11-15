@@ -23,7 +23,14 @@
 //! outside the request; these extractors do not inspect extensions for limits.
 //!
 //! Streaming form uploads use [`super::multipart::Multipart`].
+//! With `typed-headers`, `TypedHeader` extracts a header through the
+//! `headers::Header` trait without consuming the body.
 
+#[cfg(feature = "typed-headers")]
+use std::fmt;
+
+#[cfg(feature = "typed-headers")]
+use headers::{Header, HeaderMapExt, HeaderName};
 use serde::de::DeserializeOwned;
 
 use crate::dispatch::Provide;
@@ -76,13 +83,7 @@ impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's, BufferedBodyLimit> for
 
     async fn from_body(request: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
         // Check content type
-        let content_type = request
-            .headers()
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-
-        if !content_type.parse::<mime::Mime>().is_ok_and(|m| {
+        if !super::content_type::parse(request.headers()).is_some_and(|m| {
             m.type_() == mime::APPLICATION && (m.subtype() == mime::JSON || m.suffix() == Some(mime::JSON))
         }) {
             return Err(JsonError::WrongContentType);
@@ -135,15 +136,8 @@ impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's, BufferedBodyLimit> for
     type Error = FormError;
 
     async fn from_body(request: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
-        let content_type = request
-            .headers()
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-
-        if !content_type
-            .parse::<mime::Mime>()
-            .is_ok_and(|m| m.essence_str() == "application/x-www-form-urlencoded")
+        if super::content_type::parse(request.headers())
+            .is_none_or(|m| m.essence_str() != "application/x-www-form-urlencoded")
         {
             return Err(FormError::WrongContentType);
         }
@@ -322,6 +316,108 @@ impl<'r, 's, S: ?Sized> FromRequestHead<'r, 's, S> for RawHeaders<&'r HeaderMap>
     #[inline]
     async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
         Ok(Self(request.headers()))
+    }
+}
+
+/// An owned, decoded HTTP header extracted without consuming the request body.
+///
+/// Header syntax and handling of repeated field values are determined by `T`'s
+/// [`Header`] implementation. Parsing a credential does not authenticate it.
+/// Some upstream credential types expose secrets when formatted with `Debug`.
+/// For example, the upstream `Authorization` decoder uses the first field value
+/// and its Bearer decoder does not fully validate the token grammar. Applications
+/// must apply their own credential and duplicate-field policy before authentication.
+/// Upstream `Range` decoding checks the byte-range prefix rather than fully
+/// validating all ranges; consumers must validate ranges before using them.
+///
+/// Use [`Self::optional`] when absence is acceptable but malformed input is not.
+/// This extractor ignores its context and does not require `Send` or `Sync`.
+#[cfg(feature = "typed-headers")]
+pub struct TypedHeader<T>(pub T);
+
+#[cfg(feature = "typed-headers")]
+impl<T: Header> TypedHeader<T> {
+    /// Decodes a header when present, retaining invalid input as an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypedHeaderError`] when a present header cannot be decoded.
+    pub fn optional(headers: &HeaderMap) -> Result<Option<Self>, TypedHeaderError> {
+        headers
+            .typed_try_get::<T>()
+            .map(|value| value.map(Self))
+            .map_err(|source| TypedHeaderError {
+                name: T::name(),
+                reason: TypedHeaderErrorReason::Invalid(source),
+            })
+    }
+}
+
+#[cfg(feature = "typed-headers")]
+impl<'r, 's, T: Header, S: ?Sized> FromRequestHead<'r, 's, S> for TypedHeader<T> {
+    type Error = TypedHeaderError;
+
+    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+        Self::optional(request.headers())?.ok_or_else(|| TypedHeaderError {
+            name: T::name(),
+            reason: TypedHeaderErrorReason::Missing,
+        })
+    }
+}
+
+/// The reason a typed header could not be extracted.
+#[derive(Debug)]
+#[cfg(feature = "typed-headers")]
+pub enum TypedHeaderErrorReason {
+    /// No field with the header name was present.
+    Missing,
+    /// The header implementation rejected the field values.
+    Invalid(headers::Error),
+}
+
+/// A missing or invalid typed header, without its submitted value.
+#[derive(Debug)]
+#[cfg(feature = "typed-headers")]
+pub struct TypedHeaderError {
+    name: &'static HeaderName,
+    reason: TypedHeaderErrorReason,
+}
+
+#[cfg(feature = "typed-headers")]
+impl TypedHeaderError {
+    /// Returns the name of the header that could not be extracted.
+    pub fn name(&self) -> &HeaderName {
+        self.name
+    }
+
+    /// Returns whether the header was missing or invalid.
+    pub fn reason(&self) -> &TypedHeaderErrorReason {
+        &self.reason
+    }
+
+    /// Returns whether the header was absent.
+    pub fn is_missing(&self) -> bool {
+        matches!(self.reason, TypedHeaderErrorReason::Missing)
+    }
+}
+
+#[cfg(feature = "typed-headers")]
+impl fmt::Display for TypedHeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.reason {
+            TypedHeaderErrorReason::Missing => write!(f, "missing {} header", self.name),
+            TypedHeaderErrorReason::Invalid(_) => write!(f, "invalid {} header", self.name),
+        }
+    }
+}
+
+#[cfg(feature = "typed-headers")]
+impl std::error::Error for TypedHeaderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.reason {
+            TypedHeaderErrorReason::Missing => None,
+            TypedHeaderErrorReason::Invalid(source) => Some(source),
+        }
     }
 }
 

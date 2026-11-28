@@ -7,18 +7,21 @@
 //! [`TextResponse`], [`HtmlResponse`], and [`BinaryResponse`] select a media type
 //! for an owned or streaming body. [`JsonResponse`] serializes application data;
 //! [`JsonResponse::try_into_response`] exposes serialization failures when needed.
-//! [`Redirect`] validates its location during construction.
+//! [`FileResponse`] streams a file with validators, conditional requests, and
+//! byte ranges. [`Redirect`] validates its location during construction.
 //! [`SseResponse`] produces server-sent events with optional inactivity keepalives.
 
+pub mod file;
 pub mod sse;
 
+pub use file::{Disposition, FileResponse, RangePolicy};
 pub use sse::SseResponse;
 
 use std::{borrow::Cow, convert::Infallible};
 
 use http::{
     HeaderValue, StatusCode,
-    header::{CONTENT_TYPE, LOCATION},
+    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION},
 };
 
 use crate::{
@@ -44,8 +47,11 @@ const BINARY: &str = "application/octet-stream";
 /// keep their own conversion and are not forced through [`Error`].
 ///
 /// A `(StatusCode, T)` overrides the converted response's status, except when
-/// JSON serialization failed. That conversion failure retains its 500 status,
-/// including through nested status tuples.
+/// JSON serialization failed or the value is a [`FileResponse`]. A serialization
+/// failure retains its 500 status, and a file response retains the status it
+/// computed from the request. Both keep their status through nested status tuples.
+/// Overriding to a status that forbids content clears the body and framing
+/// headers so the result stays valid on the wire.
 ///
 /// ```rust
 /// use kavi::http::{Response, response::IntoResponse};
@@ -110,6 +116,13 @@ impl IntoResponse for Infallible {
 /// Keeps a failed conversion from being relabeled by a surrounding status tuple.
 #[derive(Clone, Copy, Debug)]
 struct ConversionFailure;
+
+/// Keeps a computed status from being relabeled by a surrounding status tuple.
+///
+/// [`FileResponse`] always inserts this marker, so its request-derived status
+/// stays authoritative even when wrapped in `(StatusCode, T)`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StatusFixed;
 
 /// A plain-text response with `text/plain; charset=utf-8` and a 200 status.
 ///
@@ -417,10 +430,18 @@ impl<T: IntoResponse> IntoResponse for (StatusCode, T) {
     fn into_response(self) -> Response {
         let (status, value) = self;
         let mut response = value.into_response();
-        if response.extensions().get::<ConversionFailure>().is_none() {
+        let status_fixed = response.extensions().get::<StatusFixed>().is_some();
+        if response.extensions().get::<ConversionFailure>().is_none() && !status_fixed {
             *response.status_mut() = status;
         }
         strip_forbidden_content_type(&mut response);
+        if !status_fixed && forbids_content_type(response.status()) {
+            *response.body_mut() = Body::empty();
+            let headers = response.headers_mut();
+            headers.remove(CONTENT_LENGTH);
+            headers.remove(CONTENT_RANGE);
+            headers.remove(ACCEPT_RANGES);
+        }
         response
     }
 }

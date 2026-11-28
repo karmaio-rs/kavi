@@ -60,4 +60,4 @@ pub use extract::Json;
 pub use metadata::MetadataError;
 pub(crate) use metadata::{RequestMetadata, apply_forwarded};
 pub use request::{ConnectionInfo, RequestExt, RoutingInfo};
-pub use response::{IntoResponse, NoContent, Redirect};
+pub use response::{Disposition, FileResponse, IntoResponse, NoContent, RangePolicy, Redirect};

@@ -1,7 +1,7 @@
 //! Streaming bodies, owned payload segments, and bounded collection.
 //!
 //! [`Body`] preserves native incoming storage in [`BodyData`]. Empty, buffered,
-//! and incoming producers use concrete variants; custom producers are erased.
+//! incoming, and file producers use concrete variants; custom producers are erased.
 //! [`Bytes`] remains the contiguous buffer type used by collected bodies.
 //! [`HttpBody`], frames, collection types, and hints come from Vakya.
 //! [`Error`] is the body-source error, distinct from [`crate::Error`].
@@ -20,7 +20,7 @@ use std::{
 };
 
 use karmaio::{buf::IoBuf, runtime::CancellationSource};
-use vakya::body::{BoxBody, Incoming, IncomingData};
+use vakya::body::{BoxBody, FileBody, Incoming, IncomingData};
 
 mod stream;
 
@@ -245,8 +245,8 @@ impl TryFrom<BodyData> for BytesMut {
 
 /// Kavi's owned streaming body with one cumulative payload counter.
 ///
-/// Empty, buffered, and native incoming bodies retain concrete producers without
-/// per-frame future allocation. Arbitrary producers use Vakya's local erasure.
+/// Empty, buffered, native incoming, and file bodies retain concrete producers
+/// without per-frame future allocation. Arbitrary producers use Vakya's local erasure.
 /// Limits are tightened in place, survive extraction and forwarding, and cover
 /// all reads including [`Self::collect`]. Parser settings remain separate.
 pub struct Body {
@@ -263,6 +263,7 @@ enum BodyKind {
     Empty,
     Full(Option<BodyData>),
     Incoming(IncomingBody),
+    File(Box<FileBody>),
     Custom(BoxBody<'static, BodyData, Error>),
 }
 
@@ -352,6 +353,16 @@ impl Body {
         Self::from_kind(BodyKind::Custom(BoxBody::new(CustomBody(body))))
     }
 
+    /// Streams a positional file extent without erasing the producer.
+    ///
+    /// Keeps [`FileBody`] as a concrete variant, avoiding the outer erased-body
+    /// future allocation on every frame. Recovered unique buffers are recycled
+    /// into the underlying reader.
+    #[inline]
+    pub(crate) fn from_file(body: FileBody) -> Self {
+        Self::from_kind(BodyKind::File(Box::new(body)))
+    }
+
     pub(crate) fn from_incoming(body: Incoming, abort: IncomingAbort) -> Self {
         Self::from_kind(BodyKind::Incoming(IncomingBody {
             body: Some(body),
@@ -405,6 +416,7 @@ impl Body {
             BodyKind::Empty | BodyKind::Full(None) => SizeHint::with_exact(0),
             BodyKind::Full(Some(bytes)) => SizeHint::with_exact(bytes.len() as u64),
             BodyKind::Incoming(body) => body.size_hint(),
+            BodyKind::File(body) => body.size_hint(),
             BodyKind::Custom(body) => body.size_hint(),
         }
     }
@@ -417,6 +429,7 @@ impl Body {
                 BodyKind::Empty | BodyKind::Full(None) => true,
                 BodyKind::Full(Some(_)) => false,
                 BodyKind::Incoming(body) => body.is_end_stream(),
+                BodyKind::File(body) => body.is_end_stream(),
                 BodyKind::Custom(body) => body.is_end_stream(),
             }
     }
@@ -439,6 +452,11 @@ impl HttpBody for Body {
             BodyKind::Empty => Ok(None),
             BodyKind::Full(data) => Ok(data.take().map(Frame::data)),
             BodyKind::Incoming(body) => body.next_frame().await,
+            BodyKind::File(body) => body
+                .next_frame()
+                .await
+                .map(|frame| frame.map(|frame| frame.map_data(BodyData::from)))
+                .map_err(Error::from_body),
             BodyKind::Custom(body) => body.next_frame().await,
         };
         let frame = match result {
@@ -488,6 +506,7 @@ impl HttpBody for Body {
         match &self.inner {
             BodyKind::Empty | BodyKind::Full(_) => TrailerHint::None,
             BodyKind::Incoming(body) => body.trailer_hint(),
+            BodyKind::File(body) => body.trailer_hint(),
             BodyKind::Custom(body) => body.trailer_hint(),
         }
     }
@@ -499,8 +518,14 @@ impl HttpBody for Body {
 
     #[inline]
     fn recycle(&mut self, data: BodyData) {
-        if let BodyKind::Custom(body) = &mut self.inner {
-            body.recycle(data);
+        match &mut self.inner {
+            BodyKind::Custom(body) => body.recycle(data),
+            BodyKind::File(body) => {
+                if let Ok(data) = BytesMut::try_from(data) {
+                    body.recycle(data);
+                }
+            }
+            _ => {}
         }
     }
 }

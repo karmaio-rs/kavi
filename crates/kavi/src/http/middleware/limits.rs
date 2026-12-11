@@ -1,4 +1,6 @@
-use std::{cell::Cell, num::NonZeroUsize, rc::Rc};
+use std::{num::NonZeroUsize, rc::Rc};
+
+use karmaio::sync::local::Semaphore;
 
 use crate::{
     Error,
@@ -68,46 +70,59 @@ fn declared_too_large(request: &Request, limit: usize) -> bool {
     })
 }
 
-/// Bounds simultaneous dispatches on one worker, rejecting overload with 503.
+/// Bounds simultaneous dispatches on one worker.
 ///
-/// Clones share the same counter. No requests are queued. The permit is released
-/// on success, failure, unwinding, or cancellation of dispatch; a returned
-/// streaming response does not retain it. Use server connection admission to
-/// bound ongoing network activity.
+/// By default overload is rejected with 503 and no requests are queued. Call
+/// [`Self::queue_requests`] to wait for a permit in arrival order instead;
+/// register [`super::RequestTimeout`] outside this middleware to bound that wait.
+/// Clones share the same permits. The permit is released on success, failure,
+/// unwinding, or cancellation of dispatch; a returned streaming response does
+/// not retain it. Use server connection admission to bound ongoing network activity.
 #[derive(Clone)]
 pub struct ConcurrencyLimit {
-    active: Rc<Cell<usize>>,
-    limit: NonZeroUsize,
+    permits: Rc<Semaphore>,
+    limit: usize,
+    queue: bool,
 }
 
 impl ConcurrencyLimit {
     /// Creates a worker-local dispatch limit with no waiting queue.
+    ///
+    /// Limits above [`Semaphore::MAX_PERMITS`] are clamped to it.
     pub fn new(limit: NonZeroUsize) -> Self {
+        let limit = limit.get().min(Semaphore::MAX_PERMITS);
         Self {
-            active: Rc::new(Cell::new(0)),
+            permits: Rc::new(Semaphore::new(limit)),
             limit,
+            queue: false,
         }
     }
+
+    /// Waits for a free permit, first come first served, instead of returning 503.
+    ///
+    /// Waiting is unbounded unless an outer deadline cancels dispatch.
+    pub fn queue_requests(mut self) -> Self {
+        self.queue = true;
+        self
+    }
+
     /// Returns dispatches currently holding a permit.
     pub fn active(&self) -> usize {
-        self.active.get()
-    }
-}
-
-struct Permit<'a>(&'a Cell<usize>);
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.limit - self.permits.available_permits()
     }
 }
 
 impl<S> Middleware<S> for ConcurrencyLimit {
     async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
-        if self.active.get() >= self.limit.get() {
+        // The semaphore is never closed, so acquisition fails only on overload.
+        let permit = if self.queue {
+            self.permits.acquire().await.ok()
+        } else {
+            self.permits.try_acquire().ok()
+        };
+        let Some(_permit) = permit else {
             return Error::status(StatusCode::SERVICE_UNAVAILABLE).into_response();
-        }
-        self.active.set(self.active.get() + 1);
-        let _permit = Permit(&self.active);
+        };
         next.run(request).await
     }
 }

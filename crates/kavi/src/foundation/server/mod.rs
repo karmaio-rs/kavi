@@ -9,9 +9,9 @@
 //! before closing application services. [`ShutdownSignal`] supplies an optional
 //! Ctrl-C/SIGTERM trigger; the runner also accepts application-defined futures.
 //!
-//! Custom accept loops can drive individual connections or register them with
-//! [`Connections`]. In either case, stop admission and await shutdown before
-//! closing services. Dropping a runner or connection set does not await I/O.
+//! Custom accept loops can drive individual [`Connection`]s or watch them with
+//! Vakya's [`GracefulShutdown`] group. In either case, stop admission and await
+//! shutdown before closing services. Dropping a runner does not await I/O.
 //!
 //! ```no_run
 //! use std::io;
@@ -20,7 +20,7 @@
 //!
 //! async fn serve(application: Application) -> io::Result<()> {
 //!     let stop = ShutdownSignal::new()?;
-//!     let listener = TcpListener::bind("127.0.0.1:8080".parse().unwrap())?;
+//!     let listener = TcpListener::bind("127.0.0.1:8080").await?;
 //!     Http1Server::new().serve(listener, application).run_until(stop.wait()).await
 //! }
 //! ```
@@ -30,9 +30,9 @@ pub mod http1;
 mod serve;
 mod shutdown;
 
-pub use connections::{Completion, ConnectionId, Connections};
-pub use http1::{Connection, Http1Server};
+pub use connections::Completion;
+pub use http1::Http1Server;
 pub use serve::{ConnectionResult, Serve};
 pub use shutdown::ShutdownSignal;
-pub use vakya::connection::{ConnectionControl, ConnectionOutcome};
+pub use vakya::connection::{Connection, ConnectionControl, ConnectionOutcome, GracefulShutdown, Watcher};
 pub use vakya::error::Error as ConnectionError;

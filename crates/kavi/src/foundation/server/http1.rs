@@ -5,13 +5,13 @@ use karmaio::{
     net::tcp::{TcpListener, TcpStream},
 };
 
-use super::{ConnectionControl, ConnectionError, ConnectionOutcome, Serve};
+use super::{Connection, ConnectionError, ConnectionOutcome, Serve};
 use crate::foundation::application::HeadRepresentation;
 use crate::{
     Application,
     http::{
         Body, ConnectionInfo,
-        body::{BodyData, Frame, HttpBody, IncomingAbort, SizeHint, TrailerHint},
+        body::{Bytes, Frame, HttpBody, IncomingAbort, SizeHint, TrailerHint},
     },
 };
 
@@ -31,31 +31,6 @@ pub struct Http1Server {
     protocol: vakya::server::conn::http1::Builder,
 }
 
-/// One owned HTTP connection activity and its shutdown control.
-///
-/// Dropping the driver forfeits graceful completion. Keep driving run after
-/// requesting shutdown so retained I/O can settle. Runtime-owned application
-/// resources must outlive that settlement. Upgrade outcomes remain caller-owned.
-/// Forced abort drops application futures and only awaits transport settlement;
-/// it does not guarantee asynchronous handler cleanup or application I/O settlement.
-#[must_use = "drive the connection or register it with Connections"]
-pub struct Connection<F> {
-    pub(super) future: F,
-    pub(super) control: ConnectionControl,
-}
-
-impl<F: Future> Connection<F> {
-    /// Returns a local handle for graceful shutdown, deadline escalation, or abort.
-    pub fn control(&self) -> ConnectionControl {
-        self.control.clone()
-    }
-
-    /// Drives the connection to closure, handoff, or a settled failure.
-    pub async fn run(self) -> F::Output {
-        self.future.await
-    }
-}
-
 impl Http1Server {
     /// Creates an HTTP/1 server using Vakya's protocol defaults.
     pub fn new() -> Self {
@@ -73,6 +48,28 @@ impl Http1Server {
         Serve::new(self.clone(), listener, application.into())
     }
 
+    /// Sets how long an idle connection may wait for the first byte of a request.
+    ///
+    /// Covers both a new connection and keep-alive waits between requests; when
+    /// it expires the connection closes cleanly. Once a request starts, the
+    /// protocol's `head_timeout` applies instead, and an expired head wait is
+    /// answered with 408. Defaults to 60 seconds; `None` disables it.
+    pub fn idle_timeout(&mut self, timeout: Option<std::time::Duration>) -> &mut Self {
+        self.protocol.idle_timeout(timeout);
+        self
+    }
+
+    /// Chooses whether idle connections wait with Karmaio managed receives.
+    ///
+    /// On Linux 6.12+ with io_uring, idle TCP connections then hold no receive
+    /// buffer until data arrives, drawing one from the runtime's pool instead.
+    /// Other platforms always use ordinary reads. Defaults to `true`; disable it
+    /// when the runtime pool is sized for the application's own receives.
+    pub fn managed_receive(&mut self, enabled: bool) -> &mut Self {
+        self.protocol.managed_receive(enabled);
+        self
+    }
+
     /// Configures head/body framing limits, buffering, and progress deadlines.
     ///
     /// These transport controls are independent of middleware payload limits and
@@ -83,8 +80,9 @@ impl Http1Server {
 
     /// Constructs a plain HTTP/1 driver for independently splittable I/O.
     ///
-    /// The supplied metadata must describe the actual transport. Generic I/O uses
-    /// Vakya's portable read strategy; use tcp for its native TCP receive strategy.
+    /// The supplied metadata must describe the actual transport. Transports with
+    /// a Karmaio managed receive path, such as TCP on Linux, use it while idle
+    /// unless the protocol builder's `managed_receive` setting disables it.
     /// Supply a plaintext transport with an HTTP connection scheme. Client-facing
     /// HTTPS origins are established separately by trusted proxy middleware.
     #[allow(clippy::type_complexity)]
@@ -95,12 +93,7 @@ impl Http1Server {
         application: Rc<Application>,
     ) -> Connection<impl Future<Output = Result<ConnectionOutcome<I::ReadHalf, I::WriteHalf>, ConnectionError>> + use<I>>
     {
-        let connection = self.protocol.serve_connection(io, service(application, info));
-        let control = connection.control();
-        Connection {
-            future: connection.run(),
-            control,
-        }
+        self.protocol.serve_connection(io, service(application, info))
     }
 
     /// Constructs a native TCP driver and reads actual socket addresses.
@@ -141,12 +134,7 @@ impl Http1Server {
         info: ConnectionInfo,
         application: Rc<Application>,
     ) -> Connection<impl Future<Output = TcpOutcome> + use<>> {
-        let connection = self.protocol.serve_tcp(io, service(application, info));
-        let control = connection.control();
-        Connection {
-            future: connection.run(),
-            control,
-        }
+        self.protocol.serve_connection(io, service(application, info))
     }
 }
 
@@ -159,28 +147,26 @@ fn service(
     application: Rc<Application>,
     info: ConnectionInfo,
 ) -> impl vakya::service::Service<
-    (http::Request<vakya::body::Incoming>, vakya::server::RequestContext),
+    http::Request<vakya::body::Incoming>,
     Response = http::Response<WireBody>,
     Error = Infallible,
 > {
-    vakya::service::service_fn(
-        async move |(request, _context): (http::Request<vakya::body::Incoming>, vakya::server::RequestContext)| {
-            let head = request.method() == http::Method::HEAD;
-            let (parts, incoming) = request.into_parts();
-            let control = IncomingAbort::default();
-            let body = Body::from_incoming(incoming, control.clone());
-            let mut request = http::Request::from_parts(parts, body);
-            request.extensions_mut().insert(info.clone());
-            request.extensions_mut().insert(control);
-            let response = application.handle(request).await;
-            let representation = if head {
-                response.extensions().get::<HeadRepresentation>().copied()
-            } else {
-                None
-            };
-            Ok(response.map(|body| WireBody { body, representation }))
-        },
-    )
+    vakya::service::service_fn(async move |request: http::Request<vakya::body::Incoming>| {
+        let head = request.method() == http::Method::HEAD;
+        let (parts, incoming) = request.into_parts();
+        let control = IncomingAbort::default();
+        let body = Body::from_incoming(incoming, control.clone());
+        let mut request = http::Request::from_parts(parts, body);
+        request.extensions_mut().insert(info.clone());
+        request.extensions_mut().insert(control);
+        let response = application.handle(request).await;
+        let representation = if head {
+            response.extensions().get::<HeadRepresentation>().copied()
+        } else {
+            None
+        };
+        Ok(response.map(|body| WireBody { body, representation }))
+    })
 }
 
 // Vakya needs representation hints after public HEAD payload suppression.
@@ -190,9 +176,9 @@ struct WireBody {
     representation: Option<HeadRepresentation>,
 }
 impl HttpBody for WireBody {
-    type Data = BodyData;
+    type Data = Bytes;
     type Error = ConnectionError;
-    async fn next_frame(&mut self) -> Result<Option<Frame<BodyData>>, Self::Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Self::Error> {
         self.body.next_frame().await
     }
     fn size_hint(&self) -> SizeHint {
@@ -206,7 +192,7 @@ impl HttpBody for WireBody {
     fn is_end_stream(&self) -> bool {
         self.body.is_end_stream()
     }
-    fn recycle(&mut self, data: BodyData) {
+    fn recycle(&mut self, data: Bytes) {
         self.body.recycle(data);
     }
 }

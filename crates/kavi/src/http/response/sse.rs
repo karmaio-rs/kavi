@@ -29,7 +29,7 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, header};
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::http::{
     Body, Response,

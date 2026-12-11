@@ -1,7 +1,5 @@
 use std::task::Poll;
 
-use crate::support::future::WorkBudget;
-
 use super::{
     Error, Result,
     buffer::{BoundaryMatch, StreamBuffer},
@@ -18,7 +16,6 @@ pub struct Multipart {
 }
 
 pub(super) struct MultipartState {
-    pub(super) budget: WorkBudget,
     pub(super) buffer: StreamBuffer,
     pub(super) boundary_bytes: Vec<u8>,
     pub(super) field_boundary_bytes: Vec<u8>,
@@ -56,7 +53,6 @@ impl Multipart {
         let field_boundary_bytes = format!("{}{}{}", constants::CRLF, constants::BOUNDARY_EXT, boundary).into_bytes();
         Self {
             state: MultipartState {
-                budget: WorkBudget::new(),
                 buffer: StreamBuffer::new(body),
                 boundary_bytes,
                 field_boundary_bytes,
@@ -73,7 +69,7 @@ impl Multipart {
     /// Returns the next field. A returned field borrows this parser exclusively.
     pub async fn next_field(&mut self) -> Result<Option<Field<'_>>> {
         loop {
-            self.state.budget.step().await;
+            karmaio::runtime::coop::consume_budget().await;
             let before = self.state.progress();
             match self.state.parse_next_field() {
                 Poll::Ready(result) => {

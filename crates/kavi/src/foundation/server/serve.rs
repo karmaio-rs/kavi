@@ -1,21 +1,20 @@
 use std::{
-    future::{Future, pending, poll_fn},
+    future::{Future, pending},
     io,
     net::SocketAddr,
     num::NonZeroUsize,
     pin::{Pin, pin},
     rc::Rc,
-    task::Poll,
     time::{Duration, Instant},
 };
 
 use karmaio::{
-    io::{Stream, StreamExt},
     net::tcp::{TcpListener, TcpStream},
     runtime::{CancellationSource, is_operation_canceled},
+    stream::{Stream, StreamExt},
 };
 
-use super::{Completion, Connection, ConnectionError, ConnectionOutcome, Connections, Http1Server, http1::TcpOutcome};
+use super::{Completion, ConnectionError, ConnectionOutcome, Http1Server, connections::Connections, http1::TcpOutcome};
 use crate::{Application, http::ConnectionInfo};
 
 /// The result of a supervised HTTP connection after its transport has settled.
@@ -146,6 +145,7 @@ impl<F: FnMut(Completion<ConnectionResult>)> Serve<F> {
         while let Some(completion) = connections.next().await {
             retain_error(&mut result, observe(completion, &mut on_connection));
         }
+        connections.settle().await;
         result
     }
 }
@@ -165,23 +165,13 @@ async fn next_event<S: Future<Output = io::Result<()>>, O: Future>(
     connections: &mut Connections<ConnectionResult>,
     mut operation: Pin<&mut O>,
 ) -> Event<O::Output> {
-    let mut completion = pin!(async {
-        if connections.is_empty() {
-            pending().await
-        } else {
-            connections.next().await.expect("a nonempty set yields a completion")
-        }
-    });
-    poll_fn(|cx| {
-        if let Poll::Ready(result) = stop.as_mut().poll(cx) {
-            return Poll::Ready(Event::Stop(result));
-        }
-        if let Poll::Ready(result) = completion.as_mut().poll(cx) {
-            return Poll::Ready(Event::Connection(result));
-        }
-        operation.as_mut().poll(cx).map(Event::Operation)
-    })
-    .await
+    let active = !connections.is_empty();
+    karmaio::select! {
+        biased;
+        result = stop.as_mut() => Event::Stop(result),
+        Some(completion) = connections.next(), if active => Event::Connection(completion),
+        output = operation.as_mut() => Event::Operation(output),
+    }
 }
 
 // Quiescing always retains and exhausts the current native accept stream.
@@ -373,20 +363,11 @@ where
                         continue;
                     }
                 };
-                let driver = server.tcp_with_info(io, info, application.clone());
-                // Pin inline completion state before Karmaio task allocation
-                // to keep unoptimized builds within the worker's stack budget.
-                let driver = Connection {
-                    future: Box::pin(driver.future),
-                    control: driver.control,
-                };
-                let connection = Connection {
-                    control: driver.control(),
-                    future: drive_tcp(driver),
-                };
-                connections
-                    .try_spawn(connection)
-                    .unwrap_or_else(|_| unreachable!("admission is open and capacity was checked before accepting"));
+                // Box the driver once before Karmaio task allocation to keep
+                // unoptimized builds within the worker's stack budget.
+                let driver = server.tcp_with_info(io, info, application.clone()).boxed();
+                let driver = connections.watch(driver);
+                connections.spawn(drive_tcp(driver));
             }
         }
     }
@@ -400,8 +381,8 @@ fn connection_info(io: &TcpStream) -> io::Result<ConnectionInfo> {
     })
 }
 
-async fn drive_tcp(driver: Connection<impl Future<Output = TcpOutcome>>) -> ConnectionResult {
-    match driver.run().await? {
+async fn drive_tcp(driver: impl Future<Output = TcpOutcome>) -> ConnectionResult {
+    match driver.await? {
         ConnectionOutcome::Closed => Ok(()),
         ConnectionOutcome::Recovered(parts) => {
             // The runner owns accepted sockets and never requests recovery.
@@ -431,6 +412,7 @@ async fn drive_tcp(driver: Connection<impl Future<Output = TcpOutcome>>) -> Conn
             "an upgrade escaped HTTP connection supervision",
         )
         .into()),
+        _ => Err(io::Error::other("unrecognized HTTP connection outcome").into()),
     }
 }
 

@@ -299,9 +299,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -401,9 +401,9 @@ dependencies = [
 
 [[package]]
 name = "karmaio"
-version = "0.1.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b32a9c3dd346d1d80d214291cab44e27b9f01e847c27791c64044c10bd2f418"
+checksum = "85c697e517d2c75de4979539a237d0c5b2785b222c9c239c7dfe14b8bfb4fe07"
 dependencies = [
  "bytes",
  "io-uring",
@@ -416,9 +416,9 @@ dependencies = [
 
 [[package]]
 name = "karmaio-macros"
-version = "0.1.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "928490eba83ed0d969868596255dd6177e858deb27b299a516bb4dd338539f99"
+checksum = "465ca87e525cfe5eff3eb910a12245038232a999045903f92a6c663b99c9fefe"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -850,9 +850,9 @@ dependencies = [
 
 [[package]]
 name = "vakya"
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d73ab6c53ab80504104f57037d756d29b4260c556a91271a10dabbced9f98880"
+checksum = "12723352fc6c8ffa8b6a7be4ffabddf9201f8a9d898f2de93e0837690da9a8e0"
 dependencies = [
  "bytes",
  "http",

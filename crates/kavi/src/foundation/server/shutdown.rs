@@ -1,10 +1,4 @@
 use std::io;
-#[cfg(unix)]
-use std::{
-    future::{Future, poll_fn},
-    pin::pin,
-    task::Poll,
-};
 
 /// An explicitly installed process shutdown trigger.
 ///
@@ -38,15 +32,11 @@ impl ShutdownSignal {
         #[cfg(unix)]
         {
             let mut terminate = self.terminate;
-            let mut interrupt = pin!(self.interrupt);
-            let mut terminate = pin!(terminate.recv());
-            poll_fn(|cx| {
-                if let Poll::Ready(result) = interrupt.as_mut().poll(cx) {
-                    return Poll::Ready(result);
-                }
-                terminate.as_mut().poll(cx)
-            })
-            .await
+            karmaio::select! {
+                biased;
+                result = self.interrupt => result,
+                result = terminate.recv() => result,
+            }
         }
         #[cfg(not(unix))]
         self.interrupt.await

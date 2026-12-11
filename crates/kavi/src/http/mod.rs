@@ -55,9 +55,14 @@ pub use http::request::{Builder as RequestBuilder, Parts as RequestParts};
 pub use http::response::{Builder as ResponseBuilder, Parts as ResponseParts};
 
 pub use crate::routing::RouteParams;
-pub use body::{Body, BodyData};
+pub use body::Body;
 pub use extract::Json;
 pub use metadata::MetadataError;
 pub(crate) use metadata::{RequestMetadata, apply_forwarded};
 pub use request::{ConnectionInfo, RequestExt, RoutingInfo};
 pub use response::{Disposition, FileResponse, IntoResponse, NoContent, RangePolicy, Redirect};
+/// A non-canonical reason phrase, set as a response extension.
+///
+/// Insert it into [`Response::extensions_mut`] to send, for example,
+/// `HTTP/1.1 299 Custom Status` instead of the status code's canonical phrase.
+pub use vakya::ext::ReasonPhrase;

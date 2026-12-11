@@ -1,4 +1,3 @@
-use crate::support::future::WorkBudget;
 use bytes::{Buf, Bytes, BytesMut};
 use vakya::body::Body as _;
 
@@ -64,7 +63,6 @@ pub struct StreamBuffer {
     pub(crate) eof: bool,
     pub(crate) buf: BytesMut,
     body: crate::http::Body,
-    budget: WorkBudget,
     pending_boundary: Option<(usize, usize)>,
 }
 
@@ -74,7 +72,6 @@ impl StreamBuffer {
             eof: false,
             buf: BytesMut::new(),
             body,
-            budget: WorkBudget::new(),
             pending_boundary: None,
         }
     }
@@ -85,7 +82,7 @@ impl StreamBuffer {
         }
 
         loop {
-            self.budget.step().await;
+            karmaio::runtime::coop::consume_budget().await;
             match self.body.next_frame().await {
                 Ok(Some(frame)) => {
                     let Ok(data) = frame.into_data() else {

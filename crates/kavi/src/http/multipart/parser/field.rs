@@ -1,4 +1,3 @@
-use crate::support::future::WorkBudget;
 use bytes::{Bytes, BytesMut};
 
 use super::{
@@ -78,7 +77,7 @@ impl<'a> Field<'a> {
             return Ok(None);
         }
         loop {
-            self.state.budget.step().await;
+            karmaio::runtime::coop::consume_budget().await;
             match self
                 .state
                 .buffer
@@ -107,9 +106,8 @@ impl<'a> Field<'a> {
     /// Collects the field's remaining bytes.
     pub async fn bytes(mut self) -> Result<Bytes> {
         let mut buf = BytesMut::new();
-        let mut budget = WorkBudget::new();
         loop {
-            budget.step().await;
+            karmaio::runtime::coop::consume_budget().await;
             let Some(bytes) = self.chunk().await? else {
                 break;
             };

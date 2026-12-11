@@ -1,7 +1,5 @@
 use std::{
-    future::{Future, poll_fn},
     pin::pin,
-    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -50,26 +48,15 @@ impl<S> Middleware<S> for RequestTimeout {
         let incoming = request.extensions().get::<IncomingAbort>().cloned();
         let source = CancellationSource::new();
         let mut call = pin!(next.run(request));
-        let mut timer = pin!(karmaio::time::sleep_until(deadline));
-        let result = {
-            let mut scoped = pin!(call.as_mut().with_cancellation(source.token()));
-            poll_fn(|cx| {
-                if let Poll::Ready(response) = scoped.as_mut().poll(cx) {
-                    return Poll::Ready(Some(response));
-                }
-                if timer.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                Poll::Pending
-            })
-            .await
-        };
+        // The scoped wrapper borrows `call`, so the timeout drops only the
+        // wrapper; `call` stays pinned here and is awaited for cleanup below.
+        let result = karmaio::time::timeout_at(deadline, call.as_mut().with_cancellation(source.token())).await;
         match result {
-            Some(mut response) => {
+            Ok(mut response) => {
                 response.body_mut().retain_dispatch_scope(source);
                 response
             }
-            None => {
+            Err(_elapsed) => {
                 source.cancel();
                 if let Some(incoming) = incoming {
                     incoming.cancel();

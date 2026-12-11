@@ -190,17 +190,16 @@ impl Field<'_> {
     pub async fn write_to<W: karmaio::io::AsyncWrite>(mut self, writer: &mut W) -> Result<u64, MultipartError> {
         use karmaio::io::AsyncWriteExt;
         let mut total = 0;
-        let mut budget = crate::support::future::WorkBudget::new();
 
         loop {
-            budget.step().await;
+            karmaio::runtime::coop::consume_budget().await;
             let Some(bytes) = self.chunk().await? else {
                 break;
             };
 
-            let (result, _) = writer.write_all(bytes).await.into_parts();
-
-            total += result.map_err(MultipartError::Write)? as u64;
+            let len = bytes.len() as u64;
+            writer.write_all(bytes).await.0.map_err(MultipartError::Write)?;
+            total += len;
         }
 
         Ok(total)

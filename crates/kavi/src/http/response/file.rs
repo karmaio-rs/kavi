@@ -426,7 +426,7 @@ impl FileResponse {
         let body = if request.as_ref().is_some_and(|request| request.method == Method::HEAD) {
             Body::empty()
         } else {
-            match FileBody::from_range(file, start, body_len).and_then(|body| body.with_chunk_size(chunk_size)) {
+            match FileBody::from_range(file, start, body_len).map(|body| body.with_chunk_size(chunk_size)) {
                 Ok(body) => Body::from_file(body),
                 Err(error) => return Error::internal(error).into_response(),
             }

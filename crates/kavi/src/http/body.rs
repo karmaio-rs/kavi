@@ -1,26 +1,30 @@
 //! Streaming bodies, owned payload segments, and bounded collection.
 //!
-//! [`Body`] preserves native incoming storage in [`BodyData`]. Empty, buffered,
-//! incoming, and file producers use concrete variants; custom producers are erased.
-//! [`Bytes`] remains the contiguous buffer type used by collected bodies.
+//! [`Body`] yields [`Bytes`] segments, including received data, which moves
+//! through without copying. Empty, buffered, incoming, and file producers use
+//! concrete variants; custom producers are erased.
 //! [`HttpBody`], frames, collection types, and hints come from Vakya.
 //! [`Error`] is the body-source error, distinct from [`crate::Error`].
 
 pub use bytes::{Bytes, BytesMut};
-pub use vakya::body::{Body as HttpBody, BodyExt, CollectError, Collected, Frame, SizeHint, TrailerHint};
+pub use vakya::body::{
+    Body as HttpBody, BodyExt, ChannelError, ChannelSendError, ChannelTrySendError, CollectError, Collected, Frame,
+    SizeHint, TrailerHint,
+};
 pub use vakya::error::Error;
 
 use std::{
+    any::Any,
     error::Error as StdError,
-    future::{Future, poll_fn},
-    ops::RangeBounds,
-    pin::pin,
-    sync::{Arc, Mutex},
-    task::{Context, Poll, Waker},
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use karmaio::{buf::IoBuf, runtime::CancellationSource};
-use vakya::body::{BoxBody, FileBody, Incoming, IncomingData};
+use karmaio::{runtime::CancellationSource, sync::shared::Notify};
+use vakya::body::{BoxBody, FileBody, Incoming};
 
 mod stream;
 
@@ -55,193 +59,13 @@ pub struct BodyLimitExceeded {
     pub limit: usize,
 }
 
-/// An owned body segment backed by bytes or a native receive-buffer lease.
+/// The producing half of [`Body::channel`].
 ///
-/// Moving, cloning, and slicing preserve the backing storage without copying
-/// payload bytes. Native data remains local to its Karmaio execution context;
-/// this type is neither `Send` nor `Sync`. Retained native segments can keep a
-/// receive buffer leased, making subsequent receives use Vakya's portable path.
-/// Use [`Self::into_bytes`] when a contiguous `Bytes` value is required.
-#[derive(Clone, Debug)]
-pub struct BodyData {
-    inner: DataKind,
-}
-
-#[derive(Clone, Debug)]
-enum DataKind {
-    Bytes(Bytes),
-    Incoming(IncomingData),
-}
-
-impl BodyData {
-    /// Returns the number of bytes in this segment.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.as_ref().len()
-    }
-
-    /// Returns whether this segment contains no bytes.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.as_ref().is_empty()
-    }
-
-    /// Returns an owned view of a subrange without copying payload bytes.
-    ///
-    /// # Panics
-    /// Panics if the range is invalid or outside this segment.
-    #[inline]
-    pub fn slice(&self, range: impl RangeBounds<usize>) -> Self {
-        match &self.inner {
-            DataKind::Bytes(bytes) => bytes.slice(range).into(),
-            DataKind::Incoming(data) => data.slice(range).into(),
-        }
-    }
-
-    /// Returns contiguous bytes, copying native storage when necessary.
-    ///
-    /// Ordinary `Bytes` storage is moved directly. Native storage is copied to
-    /// detach the returned value from its local receive-buffer lease.
-    #[inline]
-    pub fn into_bytes(self) -> Bytes {
-        match self.inner {
-            DataKind::Bytes(bytes) => bytes,
-            DataKind::Incoming(data) => Bytes::copy_from_slice(data.as_ref()),
-        }
-    }
-}
-
-impl AsRef<[u8]> for BodyData {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        match &self.inner {
-            DataKind::Bytes(bytes) => bytes,
-            DataKind::Incoming(data) => data.as_ref(),
-        }
-    }
-}
-
-impl IoBuf for BodyData {
-    #[inline]
-    fn as_init(&self) -> &[u8] {
-        self.as_ref()
-    }
-}
-
-impl bytes::Buf for BodyData {
-    #[inline]
-    fn remaining(&self) -> usize {
-        self.len()
-    }
-
-    #[inline]
-    fn chunk(&self) -> &[u8] {
-        self.as_ref()
-    }
-
-    #[inline]
-    fn advance(&mut self, count: usize) {
-        match &mut self.inner {
-            DataKind::Bytes(bytes) => bytes::Buf::advance(bytes, count),
-            DataKind::Incoming(data) => bytes::Buf::advance(data, count),
-        }
-    }
-}
-
-impl From<Bytes> for BodyData {
-    #[inline]
-    fn from(bytes: Bytes) -> Self {
-        Self {
-            inner: DataKind::Bytes(bytes),
-        }
-    }
-}
-
-impl From<IncomingData> for BodyData {
-    #[inline]
-    fn from(data: IncomingData) -> Self {
-        Self {
-            inner: DataKind::Incoming(data),
-        }
-    }
-}
-
-impl From<BytesMut> for BodyData {
-    /// Freezes owned mutable storage without copying its payload.
-    #[inline]
-    fn from(bytes: BytesMut) -> Self {
-        bytes.freeze().into()
-    }
-}
-
-impl From<Vec<u8>> for BodyData {
-    #[inline]
-    fn from(bytes: Vec<u8>) -> Self {
-        Bytes::from(bytes).into()
-    }
-}
-
-impl From<String> for BodyData {
-    #[inline]
-    fn from(text: String) -> Self {
-        Bytes::from(text).into()
-    }
-}
-
-impl From<&'static [u8]> for BodyData {
-    #[inline]
-    fn from(bytes: &'static [u8]) -> Self {
-        Bytes::from_static(bytes).into()
-    }
-}
-
-impl From<&'static str> for BodyData {
-    #[inline]
-    fn from(text: &'static str) -> Self {
-        text.as_bytes().into()
-    }
-}
-
-impl TryFrom<BodyData> for Bytes {
-    type Error = BodyData;
-
-    /// Recovers ordinary byte storage without copying, returning native data unchanged.
-    #[inline]
-    fn try_from(data: BodyData) -> Result<Self, Self::Error> {
-        match data.inner {
-            DataKind::Bytes(bytes) => Ok(bytes),
-            _ => Err(data),
-        }
-    }
-}
-
-impl TryFrom<BodyData> for IncomingData {
-    type Error = BodyData;
-
-    /// Recovers native storage without copying, returning ordinary byte data unchanged.
-    #[inline]
-    fn try_from(data: BodyData) -> Result<Self, Self::Error> {
-        match data.inner {
-            DataKind::Incoming(incoming) => Ok(incoming),
-            _ => Err(data),
-        }
-    }
-}
-
-impl TryFrom<BodyData> for BytesMut {
-    type Error = BodyData;
-
-    /// Recovers unique mutable byte storage without copying.
-    ///
-    /// Shared, static, and native receive storage are returned unchanged.
-    #[inline]
-    fn try_from(data: BodyData) -> Result<Self, Self::Error> {
-        match data.inner {
-            DataKind::Bytes(bytes) => bytes.try_into_mut().map_err(BodyData::from),
-            _ => Err(data),
-        }
-    }
-}
+/// Send data with `send_data`, then end the body with `finish` or
+/// `send_trailers`. Dropping the sender without either fails the body with
+/// [`ChannelError::SenderDropped`], so a truncated response is never mistaken
+/// for a complete one; `abort` fails it with an I/O error.
+pub type BodySender = vakya::body::ChannelSender<Bytes, std::io::Error>;
 
 /// Kavi's owned streaming body with one cumulative payload counter.
 ///
@@ -261,10 +85,10 @@ pub struct Body {
 
 enum BodyKind {
     Empty,
-    Full(Option<BodyData>),
+    Full(Option<Bytes>),
     Incoming(IncomingBody),
     File(Box<FileBody>),
-    Custom(BoxBody<'static, BodyData, Error>),
+    Custom(BoxBody<'static, Bytes, Error>),
 }
 
 impl Body {
@@ -287,13 +111,43 @@ impl Body {
     /// Creates a body yielding one byte segment without allocating a producer.
     #[inline]
     pub fn full(bytes: Bytes) -> Self {
-        Self::from(BodyData::from(bytes))
+        Self::from_kind(BodyKind::Full(Some(bytes)))
+    }
+
+    /// Creates a bounded body fed by pushing segments from other local code.
+    ///
+    /// The sender queues up to `capacity` frames before `send_data` waits for
+    /// the connection to consume one, so a slow client applies backpressure.
+    /// Both halves are local to the worker thread; spawn the producer with
+    /// `karmaio::runtime::spawn_local` and return the body in a response.
+    /// `send_data` fails once the body is dropped, for example when the client
+    /// disconnects.
+    ///
+    /// ```no_run
+    /// use std::num::NonZeroUsize;
+    /// use kavi::http::{Response, body::{Body, Bytes}};
+    ///
+    /// fn countdown() -> Response {
+    ///     let (mut sender, body) = Body::channel(NonZeroUsize::new(4).unwrap());
+    ///     karmaio::runtime::spawn_local(async move {
+    ///         for n in (1..=3).rev() {
+    ///             if sender.send_data(Bytes::from(format!("{n}\n"))).await.is_err() {
+    ///                 return;
+    ///             }
+    ///         }
+    ///         sender.finish();
+    ///     });
+    ///     Response::new(body)
+    /// }
+    /// ```
+    pub fn channel(capacity: NonZeroUsize) -> (BodySender, Self) {
+        let (sender, body) = vakya::body::channel(capacity.get());
+        (sender, Self::new(body))
     }
 
     /// Creates a data-only body from a fallible Karmaio stream.
     ///
-    /// Chunks convert into [`BodyData`] without copying owned byte or native
-    /// storage. Empty chunks are valid. Exhaustion or an error terminates the
+    /// Chunks convert into [`Bytes`]; owned byte storage moves without copying. Empty chunks are valid. Exhaustion or an error terminates the
     /// body; item-count hints are never interpreted as byte counts. This adapter
     /// produces no trailers and pulls only when another frame is demanded.
     /// A canceled frame wait follows the source stream's cancellation contract.
@@ -301,8 +155,8 @@ impl Body {
     #[inline]
     pub fn from_stream<S, D, E>(stream: S) -> Self
     where
-        S: karmaio::io::Stream<Item = Result<D, E>> + 'static,
-        D: Into<BodyData>,
+        S: karmaio::stream::Stream<Item = Result<D, E>> + 'static,
+        D: Into<Bytes>,
         E: Into<Box<dyn StdError + 'static>>,
     {
         Self::new(stream::DataStream::new(stream))
@@ -311,16 +165,18 @@ impl Body {
     /// Creates a body from a fallible Karmaio stream of HTTP frames.
     ///
     /// Data frames precede at most one trailers frame. Exhaustion or errors
-    /// terminate the body. Payloads convert into [`BodyData`] without copying
-    /// owned byte or native storage. The source owns its cancellation behavior.
+    /// terminate the body. Payloads convert into [`Bytes`]; owned byte storage
+    /// moves without copying. The source owns its cancellation behavior.
     #[inline]
     pub fn from_frame_stream<S, D, E>(stream: S) -> Self
     where
-        S: karmaio::io::Stream<Item = Result<Frame<D>, E>> + 'static,
-        D: Into<BodyData>,
+        S: karmaio::stream::Stream<Item = Result<Frame<D>, E>> + 'static,
+        D: Into<Bytes>,
         E: Into<Box<dyn StdError + 'static>>,
     {
-        Self::new(vakya::body::StreamBody::new(stream::FrameStream(stream)))
+        use karmaio::stream::StreamExt;
+        let frames = stream.map(|frame: Result<Frame<D>, E>| frame.map(|frame| frame.map_data(Into::into)));
+        Self::new(vakya::body::StreamBody::new(frames))
     }
 
     /// Streams an owned Karmaio reader using 16 KiB chunks allocated on demand.
@@ -339,18 +195,19 @@ impl Body {
 
     /// Erases a custom Vakya producer without copying its payload segments.
     ///
-    /// `Bytes`, `BytesMut`, `BodyData`, and `IncomingData` support conversion and recovery.
-    /// Recycled segments are converted back to the producer's original data type.
+    /// Segments convert into [`Bytes`]. Recycled segments are returned to a
+    /// producer whose data type is `Bytes`, or `BytesMut` when the recycled
+    /// storage is unique; other producers do not receive recycled segments.
     /// Custom producers and their frame-read futures are boxed; neither needs
     /// `Send` or `Sync`.
     #[inline]
     pub fn new<B>(body: B) -> Self
     where
         B: HttpBody + 'static,
-        B::Data: Into<BodyData> + TryFrom<BodyData>,
+        B::Data: Into<Bytes> + 'static,
         B::Error: Into<Box<dyn StdError + 'static>>,
     {
-        Self::from_kind(BodyKind::Custom(BoxBody::new(CustomBody(body))))
+        Self::from_kind(BodyKind::Custom(CustomBody(body).boxed()))
     }
 
     /// Streams a positional file extent without erasing the producer.
@@ -402,8 +259,8 @@ impl Body {
     /// # Errors
     /// Returns a producer, payload-limit, collection-limit, framing, or allocation error.
     #[inline]
-    pub async fn collect(mut self, max_bytes: usize) -> Result<Collected, CollectError<Error>> {
-        vakya::body::collect(&mut self, max_bytes).await
+    pub async fn collect(self, max_bytes: usize) -> Result<Collected, CollectError<Error>> {
+        vakya::body::BodyExt::collect(self, max_bytes).await
     }
 
     /// Returns bounds on remaining payload bytes, excluding trailers.
@@ -441,10 +298,10 @@ impl Body {
 }
 
 impl HttpBody for Body {
-    type Data = BodyData;
+    type Data = Bytes;
     type Error = Error;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<BodyData>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
         if self.done {
             return Ok(None);
         }
@@ -455,7 +312,7 @@ impl HttpBody for Body {
             BodyKind::File(body) => body
                 .next_frame()
                 .await
-                .map(|frame| frame.map(|frame| frame.map_data(BodyData::from)))
+                .map(|frame| frame.map(|frame| frame.map_data(BytesMut::freeze)))
                 .map_err(Error::from_body),
             BodyKind::Custom(body) => body.next_frame().await,
         };
@@ -517,11 +374,11 @@ impl HttpBody for Body {
     }
 
     #[inline]
-    fn recycle(&mut self, data: BodyData) {
+    fn recycle(&mut self, data: Bytes) {
         match &mut self.inner {
             BodyKind::Custom(body) => body.recycle(data),
             BodyKind::File(body) => {
-                if let Ok(data) = BytesMut::try_from(data) {
+                if let Ok(data) = data.try_into_mut() {
                     body.recycle(data);
                 }
             }
@@ -538,14 +395,6 @@ impl std::fmt::Debug for Body {
             .field("consumed", &self.consumed)
             .field("limit", &self.limit)
             .finish_non_exhaustive()
-    }
-}
-
-impl From<BodyData> for Body {
-    /// Creates a single-segment body without copying or erasing native storage.
-    #[inline]
-    fn from(data: BodyData) -> Self {
-        Self::from_kind(BodyKind::Full(Some(data)))
     }
 }
 
@@ -585,13 +434,13 @@ struct CustomBody<B>(B);
 impl<B> HttpBody for CustomBody<B>
 where
     B: HttpBody,
-    B::Data: Into<BodyData> + TryFrom<BodyData>,
+    B::Data: Into<Bytes> + 'static,
     B::Error: Into<Box<dyn StdError + 'static>>,
 {
-    type Data = BodyData;
+    type Data = Bytes;
     type Error = Error;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<BodyData>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
         self.0
             .next_frame()
             .await
@@ -611,11 +460,23 @@ where
         self.0.is_end_stream()
     }
     #[inline]
-    fn recycle(&mut self, data: BodyData) {
-        if let Ok(data) = B::Data::try_from(data) {
+    fn recycle(&mut self, data: Bytes) {
+        if let Some(data) = recover::<B::Data>(data) {
             self.0.recycle(data);
         }
     }
+}
+
+/// Recovers a producer's own segment type from recycled bytes without copying.
+fn recover<D: 'static>(data: Bytes) -> Option<D> {
+    let mut slot = Some(data);
+    if let Some(bytes) = (&mut slot as &mut dyn Any).downcast_mut::<Option<D>>() {
+        return bytes.take();
+    }
+    let unique = slot?.try_into_mut().ok();
+    (&mut Some(unique?) as &mut dyn Any)
+        .downcast_mut::<Option<D>>()
+        .and_then(Option::take)
 }
 
 struct IncomingBody {
@@ -624,28 +485,22 @@ struct IncomingBody {
 }
 
 impl HttpBody for IncomingBody {
-    type Data = BodyData;
+    type Data = Bytes;
     type Error = Error;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<BodyData>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
         let Some(body) = self.body.as_mut() else {
             return Ok(None);
         };
-        let result = {
-            let mut cancelled = pin!(self.abort.cancelled());
-            // This is a passive channel receive. Vakya's connection retains all
-            // submitted transport I/O and settles it when the body is abandoned.
-            let mut read = pin!(body.next_frame());
-            poll_fn(|cx| {
-                if cancelled.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                read.as_mut().poll(cx).map(Some)
-            })
-            .await
+        // The read is a passive channel receive. Vakya's connection retains all
+        // submitted transport I/O and settles it when the body is abandoned.
+        let result = karmaio::select! {
+            biased;
+            () = self.abort.cancelled() => None,
+            result = body.next_frame() => Some(result),
         };
         match result {
-            Some(Ok(Some(frame))) => Ok(Some(frame.map_data(BodyData::from))),
+            Some(Ok(Some(frame))) => Ok(Some(frame)),
             Some(result) => {
                 self.body = None;
                 result.map(|_| None)
@@ -670,67 +525,55 @@ impl HttpBody for IncomingBody {
 /// Wakes and abandons a single native incoming stream without owning socket I/O.
 ///
 /// The server installs this private capability in the request's extensions.
-/// It contains only a cancellation flag and waiter, so it meets Extensions' thread
-/// bounds without moving Karmaio-local tokens or I/O across threads. Dropping the
-/// handle does not cancel a returned response stream. No application services or
-/// request observations are stored here.
+/// It contains only a sticky cancellation flag and a thread-safe notification,
+/// so it meets Extensions' thread bounds without moving Karmaio-local tokens or
+/// I/O across threads. Dropping the handle does not cancel a returned response
+/// stream. No application services or request observations are stored here.
 #[derive(Clone, Default)]
 pub(crate) struct IncomingAbort {
-    inner: Arc<Mutex<Signal>>,
+    inner: Arc<Signal>,
 }
 
 #[derive(Default)]
 struct Signal {
-    cancelled: bool,
-    waiter: Option<Waker>,
+    cancelled: AtomicBool,
+    notify: Notify,
 }
 
 impl IncomingAbort {
     pub(crate) fn cancel(&self) {
-        let waiter = {
-            let mut signal = self.inner.lock().expect("incoming cancellation signal poisoned");
-            signal.cancelled = true;
-            signal.waiter.take()
-        };
-        if let Some(waiter) = waiter {
-            waiter.wake();
-        }
+        self.inner.cancelled.store(true, Ordering::Release);
+        self.inner.notify.notify_waiters();
     }
 
-    /// Waits for cancellation; the body adapter is the sole waiter.
+    /// Waits for cancellation, which stays set once requested.
     pub(crate) async fn cancelled(&self) {
-        let _waiter = Waiter(self);
-        poll_fn(|cx| self.poll_cancelled(cx)).await
-    }
-
-    fn poll_cancelled(&self, cx: &Context<'_>) -> Poll<()> {
-        let waiter = cx.waker().clone();
-        let previous = {
-            let mut signal = self.inner.lock().expect("incoming cancellation signal poisoned");
-            if signal.cancelled {
-                return Poll::Ready(());
-            }
-            if signal.waiter.as_ref().is_some_and(|current| current.will_wake(&waiter)) {
-                return Poll::Pending;
-            }
-            signal.waiter.replace(waiter)
-        };
-        drop(previous);
-        Poll::Pending
+        // Create the wait before checking the flag so a cancel in between is not lost.
+        let notified = self.inner.notify.notified();
+        if self.inner.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
     }
 }
 
-/// Each stream has one exclusive next_frame borrower and therefore one waiter.
-struct Waiter<'a>(&'a IncomingAbort);
-impl Drop for Waiter<'_> {
-    fn drop(&mut self) {
-        let waiter = self
-            .0
-            .inner
-            .lock()
-            .expect("incoming cancellation signal poisoned")
-            .waiter
-            .take();
-        drop(waiter);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycled_segments_return_to_their_producer_type_without_copying() {
+        let bytes = Bytes::from(b"segment".to_vec());
+        let pointer = bytes.as_ptr();
+        let recovered = recover::<Bytes>(bytes).expect("bytes producers receive bytes");
+        assert_eq!(recovered.as_ptr(), pointer);
+
+        let unique = recover::<BytesMut>(recovered).expect("unique storage becomes mutable");
+        assert_eq!(unique.as_ptr(), pointer);
+
+        let shared = unique.freeze();
+        let _other = shared.clone();
+        assert!(recover::<BytesMut>(shared).is_none(), "shared storage is not recycled");
+        assert!(recover::<Vec<u8>>(Bytes::from_static(b"x")).is_none());
     }
 }

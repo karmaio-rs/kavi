@@ -6,6 +6,7 @@ use std::{
 use crate::{
     dispatch::{Middleware, Next},
     http::{HeaderValue, Request, Response},
+    services::Dependencies,
 };
 
 /// Establishes an X-Request-Id and propagates it onto the downstream response.
@@ -27,8 +28,13 @@ impl RequestId {
     }
 }
 
-impl<S> Middleware<S> for RequestId {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
+impl Middleware for RequestId {
+    async fn handle(
+        &self,
+        request: &mut Request,
+        next: Next<'_>,
+        _: Dependencies<'_>,
+    ) -> Result<Response, crate::Error> {
         let mut values = request.headers().get_all("x-request-id").iter();
         let valid = self.trust_incoming
             && values

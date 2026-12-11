@@ -2,6 +2,7 @@ use crate::{
     Error,
     dispatch::{Middleware, Next},
     http::{Method, Request, Response, StatusCode, header::HeaderName},
+    services::Dependencies,
 };
 
 /// Removes trailing slashes before routing, preserving the root and query string.
@@ -11,8 +12,8 @@ use crate::{
 #[derive(Clone, Copy, Default)]
 pub struct NormalizePath;
 
-impl<S> Middleware<S> for NormalizePath {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+impl Middleware for NormalizePath {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
         normalize(request)?;
         Ok(next.run(request).await)
     }
@@ -57,8 +58,8 @@ impl Default for MethodOverride {
     }
 }
 
-impl<S> Middleware<S> for MethodOverride {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+impl Middleware for MethodOverride {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
         if request.method() == Method::POST {
             let mut values = request.headers().get_all(&self.header).iter();
             if let Some(value) = values.next() {

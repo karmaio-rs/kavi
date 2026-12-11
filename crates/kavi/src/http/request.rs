@@ -125,7 +125,7 @@ impl RoutingInfo {
 /// Request-specific metadata and extraction helpers for the standard HTTP request.
 ///
 /// Import this trait alongside [`Request`] to access connection and routing metadata, parse query parameters, and run extractors.
-/// Service-aware extraction receives a separate explicit context. HTTP extensions
+/// Extraction can receive separate explicit options. HTTP extensions
 /// remain the request-local metadata store and retain their upstream insertion
 /// bounds. Worker-local values for the request belong in its
 /// [`crate::context::Context`], which needs neither `Send` nor `Clone`.
@@ -187,11 +187,11 @@ pub trait RequestExt {
 
     /// Returns a cookie jar for this request.
     ///
-    /// Pass the application [`Processor`]. The jar copies the `Cookie` header,
-    /// parses incoming cookies when read, and queues response cookies for
-    /// [`crate::http::middleware::CookieMiddleware`] to emit. A dependency root
-    /// that provides [`Processor`] can supply the same jar through
-    /// [`Self::extract_head_with`]. Body extraction can run while the jar is open.
+    /// Pass the application's [`Processor`], injected as `&Processor`. The jar
+    /// copies the `Cookie` header, parses incoming cookies when read, and
+    /// queues response cookies for [`crate::http::middleware::CookieMiddleware`]
+    /// to emit. [`Self::extract_head_with`] supplies the same jar when given the
+    /// processor as its options. Body extraction can run while the jar is open.
     /// Available with the `cookies` feature.
     ///
     /// # Errors
@@ -204,7 +204,7 @@ pub trait RequestExt {
     ///
     /// The request is borrowed immutably. Its head, extensions, and body remain
     /// in place through success, error, unwinding, and cancellation.
-    /// Outputs may borrow request metadata. The context is a static unit value.
+    /// Outputs may borrow request metadata. The options are a static unit value.
     /// Built-in buffered extractors use a 2 MiB collection budget; Multipart uses
     /// its default field limits. Use [`Self::extract_body_with`] for application
     /// settings. Body-limit middleware enforces payload bytes independently.
@@ -215,21 +215,22 @@ pub trait RequestExt {
     where
         E: FromRequestHead<'r, 'static>;
 
-    /// Runs an asynchronous metadata extractor with an explicit service or context.
+    /// Runs an asynchronous metadata extractor with explicit options.
     ///
-    /// The context stays outside the request. Outputs may borrow request metadata,
-    /// the context, or both. Independent lifetimes let context-only outputs avoid
-    /// prolonging the request borrow; Rust enforces any relationships imposed by
-    /// the extractor. The head, extensions, and body remain in place on
-    /// success, error, unwinding, and cancellation. Neither context nor future
-    /// requires `Clone`, `Send`, `Sync`, or `'static`.
+    /// Options carry limits or configuration and stay outside the request.
+    /// Outputs may borrow request metadata, the options, or both. Independent
+    /// lifetimes let options-only outputs avoid prolonging the request borrow;
+    /// Rust enforces any relationships imposed by the extractor. The head,
+    /// extensions, and body remain in place on success, error, unwinding, and
+    /// cancellation. Neither the options nor the future requires `Clone`,
+    /// `Send`, `Sync`, or `'static`.
     ///
     /// # Errors
     /// Returns the error produced by the extractor.
-    async fn extract_head_with<'r, 's, E, S>(&'r self, context: &'s S) -> Result<E, E::Error>
+    async fn extract_head_with<'r, 'o, E, O>(&'r self, options: &'o O) -> Result<E, E::Error>
     where
-        E: FromRequestHead<'r, 's, S>,
-        S: ?Sized;
+        E: FromRequestHead<'r, 'o, O>,
+        O: ?Sized;
 
     /// Runs a body extractor with its default configuration.
     ///
@@ -237,7 +238,7 @@ pub trait RequestExt {
     /// the remaining body to the extractor. The head and extensions stay in place
     /// on success, error, unwinding, and cancellation. The consumed body is never
     /// replayed. Dropping the future before polling leaves the request intact.
-    /// Outputs may borrow request metadata. The context is a static unit value.
+    /// Outputs may borrow request metadata. The options are a static unit value.
     /// Built-in buffered extractors use a 2 MiB collection budget; Multipart uses
     /// its default field limits. Use [`Self::extract_body_with`] for application
     /// settings. Body-limit middleware enforces payload bytes independently.
@@ -248,22 +249,23 @@ pub trait RequestExt {
     where
         E: FromRequestBody<'r, 'static>;
 
-    /// Runs a body extractor with explicit configuration or a service context.
+    /// Runs a body extractor with explicit options.
     ///
-    /// Body ownership and cancellation follow [`Self::extract_body`]. The context
-    /// stays outside the request and is borrowed independently of its metadata.
-    /// For built-in buffered extractors pass [`super::body::BufferedBodyLimit`];
-    /// for Multipart pass [`super::multipart::MultipartLimits`]. Custom extractors
-    /// choose their own context type, including application dependency roots.
-    /// Outputs may borrow metadata or context and must own their body-derived data.
-    /// Neither context nor future requires `Clone`, `Send`, `Sync`, or `'static`.
+    /// Body ownership and cancellation follow [`Self::extract_body`]. The
+    /// options stay outside the request and are borrowed independently of its
+    /// metadata. For built-in buffered extractors pass
+    /// [`super::body::BufferedBodyLimit`]; for Multipart pass
+    /// [`super::multipart::MultipartLimits`]. Custom extractors choose their own
+    /// options type. Outputs may borrow metadata or options and must own their
+    /// body-derived data. Neither the options nor the future requires `Clone`,
+    /// `Send`, `Sync`, or `'static`.
     ///
     /// # Errors
     /// Returns the error produced by the extractor.
-    async fn extract_body_with<'r, 's, E, S>(&'r mut self, context: &'s S) -> Result<E, E::Error>
+    async fn extract_body_with<'r, 'o, E, O>(&'r mut self, options: &'o O) -> Result<E, E::Error>
     where
-        E: FromRequestBody<'r, 's, S>,
-        S: ?Sized;
+        E: FromRequestBody<'r, 'o, O>,
+        O: ?Sized;
 }
 
 impl RequestExt for Request {
@@ -364,12 +366,12 @@ impl RequestExt for Request {
     }
 
     #[inline]
-    async fn extract_head_with<'r, 's, E, S>(&'r self, context: &'s S) -> Result<E, E::Error>
+    async fn extract_head_with<'r, 'o, E, O>(&'r self, options: &'o O) -> Result<E, E::Error>
     where
-        E: FromRequestHead<'r, 's, S>,
-        S: ?Sized,
+        E: FromRequestHead<'r, 'o, O>,
+        O: ?Sized,
     {
-        E::from_head(self, context).await
+        E::from_head(self, options).await
     }
 
     #[inline]
@@ -381,12 +383,12 @@ impl RequestExt for Request {
     }
 
     #[inline]
-    async fn extract_body_with<'r, 's, E, S>(&'r mut self, context: &'s S) -> Result<E, E::Error>
+    async fn extract_body_with<'r, 'o, E, O>(&'r mut self, options: &'o O) -> Result<E, E::Error>
     where
-        E: FromRequestBody<'r, 's, S>,
-        S: ?Sized,
+        E: FromRequestBody<'r, 'o, O>,
+        O: ?Sized,
     {
         let body = std::mem::take(self.body_mut());
-        E::from_body(self, body, context).await
+        E::from_body(self, body, options).await
     }
 }

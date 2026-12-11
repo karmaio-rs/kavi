@@ -30,8 +30,8 @@ enum Part {
 pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut names = Names::new(&input);
     let request_lifetime = names.fresh_lifetime("__kavi_request_lifetime");
-    let context_lifetime = names.fresh_lifetime("__kavi_context_lifetime");
-    let context = names.fresh("__KaviExtractContext");
+    let options_lifetime = names.fresh_lifetime("__kavi_options_lifetime");
+    let options = names.fresh("__KaviExtractOptions");
     let request = names.fresh("__kavi_request");
     let mut attributes = input.attrs.iter().filter(|attr| attr.path().is_ident("typed_path"));
     let attr = attributes
@@ -184,9 +184,9 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     let mut display_generics = input.generics.clone();
     let mut extract_generics = input.generics.clone();
-    extract_generics.params.insert(0, parse_quote!(#context_lifetime));
+    extract_generics.params.insert(0, parse_quote!(#options_lifetime));
     extract_generics.params.insert(0, parse_quote!(#request_lifetime));
-    extract_generics.params.push(parse_quote!(#context: ?Sized));
+    extract_generics.params.push(parse_quote!(#options: ?Sized));
     for ty in field_types {
         display_generics
             .make_where_clause()
@@ -236,7 +236,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #[automatically_derived]
-        impl #extract_impl #crate_path::http::extract::FromRequestHead<#request_lifetime, #context_lifetime, #context>
+        impl #extract_impl #crate_path::http::extract::FromRequestHead<#request_lifetime, #options_lifetime, #options>
             for #name #type_generics #extract_where
         {
             type Error = #error;
@@ -244,7 +244,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             #[inline]
             async fn from_head(
                 #request: &#request_lifetime #crate_path::http::Request,
-                _: &#context_lifetime #context,
+                _: &#options_lifetime #options,
             ) -> ::std::result::Result<Self, Self::Error> {
                 ::std::result::Result::Ok(#construct)
             }

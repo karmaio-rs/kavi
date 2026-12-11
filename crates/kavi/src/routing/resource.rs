@@ -124,16 +124,15 @@ impl Resource {
 /// The scope is borrowed only while [`Router::resource`]'s closure runs. Actions
 /// return ordinary [`Route`] handles for per-action names, constraints, and
 /// middleware. A custom name is relative to the resource's name prefix.
-/// Controllers and middleware retain the router's worker-local dependency
-/// contract and need not implement `Clone`, `Send`, or `Sync`.
-/// Each selected action must be compatible with the router's dependency root.
-pub struct ResourceRoutes<'a, S = ()> {
-    router: &'a mut Router<S>,
+/// Controllers and middleware are worker-local and need not implement `Clone`,
+/// `Send`, or `Sync`. Their services are checked when the application is built.
+pub struct ResourceRoutes<'a> {
+    router: &'a mut Router,
     resource: &'a Resource,
 }
 
-impl<'a, S: 'static> ResourceRoutes<'a, S> {
-    pub(super) fn from_router(router: &'a mut Router<S>, resource: &'a Resource) -> Self {
+impl<'a> ResourceRoutes<'a> {
+    pub(super) fn from_router(router: &'a mut Router, resource: &'a Resource) -> Self {
         Self { router, resource }
     }
 
@@ -141,14 +140,15 @@ impl<'a, S: 'static> ResourceRoutes<'a, S> {
     ///
     /// It covers actions registered before or after this call. It does not wrap
     /// routing misses, generated routing errors, or sibling routes.
-    pub fn middleware<M: Middleware<S>>(&mut self, middleware: M) -> &mut Self {
+    #[track_caller]
+    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
         self.router.middleware(middleware);
         self
     }
 
     /// Registers `GET /` as `index`, relative to the resource prefix.
     #[track_caller]
-    pub fn index<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn index<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register([Method::GET], "/", "index", controller, false)
     }
 
@@ -158,25 +158,25 @@ impl<'a, S: 'static> ResourceRoutes<'a, S> {
         reason = "The action name is part of the resource routing convention."
     )]
     #[track_caller]
-    pub fn new<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn new<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register([Method::GET], "/new", "new", controller, false)
     }
 
     /// Registers `POST /` as `create`, relative to the resource prefix.
     #[track_caller]
-    pub fn create<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn create<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register([Method::POST], "/", "create", controller, false)
     }
 
     /// Registers `GET /{parameter}` as `show`.
     #[track_caller]
-    pub fn show<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn show<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register([Method::GET], self.member_path(), "show", controller, true)
     }
 
     /// Registers `GET /{parameter}/edit` as `edit`, for a resource editing form.
     #[track_caller]
-    pub fn edit<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn edit<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register(
             [Method::GET],
             format!("{}/edit", self.member_path()),
@@ -190,7 +190,7 @@ impl<'a, S: 'static> ResourceRoutes<'a, S> {
     ///
     /// Both methods share the same owned controller and middleware chain.
     #[track_caller]
-    pub fn update<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn update<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register(
             [Method::PUT, Method::PATCH],
             self.member_path(),
@@ -202,7 +202,7 @@ impl<'a, S: 'static> ResourceRoutes<'a, S> {
 
     /// Registers `DELETE /{parameter}` as `destroy`.
     #[track_caller]
-    pub fn destroy<C: Controller<S>>(&mut self, controller: C) -> Route<'_, S> {
+    pub fn destroy<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.register([Method::DELETE], self.member_path(), "destroy", controller, true)
     }
 
@@ -216,9 +216,9 @@ impl<'a, S: 'static> ResourceRoutes<'a, S> {
         methods: impl IntoIterator<Item = Method>,
         path: impl Into<String>,
         name: &str,
-        controller: impl Controller<S>,
+        controller: impl Controller,
         member: bool,
-    ) -> Route<'_, S> {
+    ) -> Route<'_> {
         let mut route = self.router.methods(methods, path, controller);
         route.name(name);
         if member && let Some(regex) = &self.resource.parameter_constraint {

@@ -40,8 +40,8 @@ pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// Maximum payload bytes collected by built-in JSON, form, bytes, and text extractors.
 ///
-/// Keep this configuration in the application's dependency root and pass it to
-/// [`super::RequestExt::extract_body_with`]. Parameterless extraction uses
+/// Keep this configuration in a config section or service and pass it to
+/// [`super::RequestExt::extract_body_with`] as the options. Parameterless extraction uses
 /// [`Self::default`]. Neither extraction nor middleware reads it from request
 /// extensions. A collection budget cannot relax an enforced stream ceiling.
 #[derive(Clone, Copy, Debug)]

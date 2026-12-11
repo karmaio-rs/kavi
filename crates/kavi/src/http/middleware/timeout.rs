@@ -9,6 +9,7 @@ use crate::{
     Error,
     dispatch::{Middleware, Next},
     http::{Request, Response, StatusCode, body::IncomingAbort},
+    services::Dependencies,
 };
 
 /// The request deadline expired and downstream dispatch finished cleanup.
@@ -36,8 +37,8 @@ pub struct RequestTimedOut;
 #[derive(Clone, Copy, Debug)]
 pub struct RequestTimeout(pub Duration);
 
-impl<S> Middleware<S> for RequestTimeout {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+impl Middleware for RequestTimeout {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
         let Some(deadline) = Instant::now().checked_add(self.0) else {
             return Err(Error::internal(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

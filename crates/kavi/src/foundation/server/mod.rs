@@ -4,9 +4,9 @@
 //! TLS termination, and client-facing HTTP/2 belong to that proxy.
 //!
 //! The web application owns listener binding, signal policy, its runtime, and
-//! dependency shutdown. [`Http1Server::serve`] optionally drives acceptance and
+//! service shutdown. [`Http1Server::serve`] optionally drives acceptance and
 //! bounded local connection supervision on that runtime. Await [`Serve::run_until`]
-//! before closing application services. [`ShutdownSignal`] supplies an optional
+//! before calling [`crate::Application::shutdown`]. [`ShutdownSignal`] supplies an optional
 //! Ctrl-C/SIGTERM trigger; the runner also accepts application-defined futures.
 //!
 //! Custom accept loops can drive individual [`Connection`]s or watch them with

@@ -52,6 +52,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::services::Descriptor;
+
 pub use environment::Environment;
 pub use field::{Field, FieldSpec, Loader, Source};
 pub use kavi_macros::Section;
@@ -94,6 +96,8 @@ struct Declared {
 struct Loaded {
     name: &'static str,
     value: Arc<dyn Any + Send + Sync>,
+    /// Registers the section as an instance, so it can be injected.
+    descriptor: fn(&Arc<dyn Any + Send + Sync>) -> Option<Descriptor>,
 }
 
 impl Sections {
@@ -122,7 +126,13 @@ fn load<T: Section>(environment: &Environment, problems: &mut Vec<Problem>) -> O
     Some(Loaded {
         name,
         value: Arc::new(section),
+        descriptor: descriptor::<T>,
     })
+}
+
+fn descriptor<T: Section>(value: &Arc<dyn Any + Send + Sync>) -> Option<Descriptor> {
+    let value = Arc::clone(value).downcast::<T>().ok()?;
+    Some(Descriptor::instance(type_name::<T>(), value))
 }
 
 /// Every declared section, loaded and validated.
@@ -131,7 +141,9 @@ fn load<T: Section>(environment: &Environment, problems: &mut Vec<Problem>) -> O
 /// [`Self::get`].
 #[derive(Default)]
 pub struct Config {
-    sections: HashMap<TypeId, Loaded>,
+    /// Sections in the order they were declared.
+    sections: Vec<Loaded>,
+    index: HashMap<TypeId, usize>,
 }
 
 impl Config {
@@ -142,14 +154,15 @@ impl Config {
     /// [`ConfigError`].
     pub fn load(sections: &Sections, environment: &Environment) -> Result<Self, ConfigError> {
         let mut problems = Vec::new();
-        let mut loaded = HashMap::with_capacity(sections.declared.len());
+        let mut config = Self::default();
         for declared in &sections.declared {
             if let Some(section) = (declared.load)(environment, &mut problems) {
-                loaded.insert(declared.type_id, section);
+                config.index.insert(declared.type_id, config.sections.len());
+                config.sections.push(section);
             }
         }
         if problems.is_empty() {
-            Ok(Self { sections: loaded })
+            Ok(config)
         } else {
             Err(ConfigError { problems })
         }
@@ -157,19 +170,29 @@ impl Config {
 
     /// Returns the loaded section `T`, or `None` when it wasn't declared.
     pub fn get<T: Section>(&self) -> Option<&T> {
-        self.sections.get(&TypeId::of::<T>())?.value.downcast_ref()
+        self.section::<T>()?.value.downcast_ref()
     }
 
     /// Returns the loaded section `T` as a shared handle.
     pub fn shared<T: Section>(&self) -> Option<Arc<T>> {
-        let value = Arc::clone(&self.sections.get(&TypeId::of::<T>())?.value);
-        value.downcast().ok()
+        Arc::clone(&self.section::<T>()?.value).downcast().ok()
     }
 
     /// Returns whether section `T` was declared and loaded.
     #[inline]
     pub fn contains<T: Section>(&self) -> bool {
-        self.sections.contains_key(&TypeId::of::<T>())
+        self.index.contains_key(&TypeId::of::<T>())
+    }
+
+    fn section<T: Section>(&self) -> Option<&Loaded> {
+        self.index.get(&TypeId::of::<T>()).map(|&index| &self.sections[index])
+    }
+
+    /// Describes each section as an instance binding, in declaration order.
+    pub(crate) fn descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {
+        self.sections
+            .iter()
+            .filter_map(|section| (section.descriptor)(&section.value))
     }
 }
 
@@ -177,7 +200,7 @@ impl fmt::Debug for Config {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_set()
-            .entries(self.sections.values().map(|section| section.name))
+            .entries(self.sections.iter().map(|section| section.name))
             .finish()
     }
 }

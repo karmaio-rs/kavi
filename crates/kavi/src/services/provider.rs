@@ -1,0 +1,107 @@
+use std::any::type_name;
+
+use crate::{Error, config::Sections, routing::Router};
+
+use super::{Registrar, Services, value::LocalFuture};
+
+/// A package's contribution to an application: its configuration, services, routes, and boot work.
+///
+/// The application runs every provider's hooks in order, framework first,
+/// then packages in the order they were added, then the application's own:
+///
+/// 1. [`Self::config`] declares the config sections the package reads. Once
+///    per process, before anything else.
+/// 2. [`Self::register`] registers services. Once per process, after config
+///    loads, so registration may read it.
+/// 3. [`Self::routes`] adds routes and router middleware. On every worker.
+/// 4. [`Self::boot`] runs on every worker after its singletons are built and
+///    its router is checked, inside a context of its own.
+///
+/// A provider is shared by every worker, so it must be `Send + Sync`. Derive
+/// it with `#[derive(Provider)]` to register a struct's fields as instances.
+///
+/// ```rust
+/// use kavi::{Error, Provider, config::Sections, services::{Registrar, Services}};
+///
+/// # #[derive(kavi::config::Section)] struct MailConfig { #[env("MAIL_HOST")] host: String }
+/// # struct Mailer;
+/// # #[kavi::singleton] async fn mailer(_: &MailConfig) -> Result<Mailer, Error> { Ok(Mailer) }
+/// struct MailProvider;
+///
+/// impl Provider for MailProvider {
+///     fn config(&self, sections: &mut Sections) {
+///         sections.add::<MailConfig>();
+///     }
+///
+///     fn register(&self, services: &mut Registrar<'_>) {
+///         services.add(mailer());
+///     }
+///
+///     async fn boot(&self, services: &Services) -> Result<(), Error> {
+///         let _mailer = services.get::<Mailer>().await?;
+///         Ok(())
+///     }
+/// }
+/// ```
+#[allow(async_fn_in_trait)]
+pub trait Provider: Send + Sync + 'static {
+    /// Declares the config sections this provider reads.
+    fn config(&self, sections: &mut Sections) {
+        let _ = sections;
+    }
+
+    /// Registers this provider's services.
+    fn register(&self, services: &mut Registrar<'_>) {
+        let _ = services;
+    }
+
+    /// Adds this provider's routes and router middleware to a worker's router.
+    fn routes(&self, router: &mut Router) {
+        let _ = router;
+    }
+
+    /// Runs on each worker once its services are built.
+    ///
+    /// # Errors
+    /// Returns a failure that stops startup.
+    async fn boot(&self, services: &Services) -> Result<(), Error> {
+        let _ = services;
+        Ok(())
+    }
+}
+
+/// A provider stored alongside providers of other types.
+pub(crate) trait ErasedProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn config(&self, sections: &mut Sections);
+    fn register(&self, services: &mut Registrar<'_>);
+    fn routes(&self, router: &mut Router);
+    fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
+}
+
+impl<P: Provider> ErasedProvider for P {
+    #[inline]
+    fn name(&self) -> &'static str {
+        type_name::<P>()
+    }
+
+    #[inline]
+    fn config(&self, sections: &mut Sections) {
+        Provider::config(self, sections);
+    }
+
+    #[inline]
+    fn register(&self, services: &mut Registrar<'_>) {
+        Provider::register(self, services);
+    }
+
+    #[inline]
+    fn routes(&self, router: &mut Router) {
+        Provider::routes(self, router);
+    }
+
+    #[inline]
+    fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>> {
+        Box::pin(Provider::boot(self, services))
+    }
+}

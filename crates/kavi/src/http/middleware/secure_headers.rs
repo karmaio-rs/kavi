@@ -1,6 +1,7 @@
 use crate::{
     dispatch::{Middleware, Next},
     http::{HeaderName, HeaderValue, Request, Response, header},
+    services::Dependencies,
 };
 
 /// The supported X-Content-Type-Options policy.
@@ -210,8 +211,13 @@ impl SecureHeadersBuilder {
     }
 }
 
-impl<S> Middleware<S> for SecureHeaders {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
+impl Middleware for SecureHeaders {
+    async fn handle(
+        &self,
+        request: &mut Request,
+        next: Next<'_>,
+        _: Dependencies<'_>,
+    ) -> Result<Response, crate::Error> {
         let mut response = next.run(request).await;
         for (name, value) in &self.operations {
             match value {

@@ -62,18 +62,18 @@ pub struct Multipart {
     parser: parser::Multipart,
 }
 
-impl<'r, 's> FromRequestBody<'r, 's> for Multipart {
+impl<'r, 'o> FromRequestBody<'r, 'o> for Multipart {
     type Error = MultipartError;
 
-    async fn from_body(request: &'r Request, body: Body, _: &'s ()) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
         Self::from_body(request, body, &MultipartLimits::default()).await
     }
 }
 
-impl<'r, 's> FromRequestBody<'r, 's, MultipartLimits> for Multipart {
+impl<'r, 'o> FromRequestBody<'r, 'o, MultipartLimits> for Multipart {
     type Error = MultipartError;
 
-    async fn from_body(request: &'r Request, body: Body, limits: &'s MultipartLimits) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, limits: &'o MultipartLimits) -> Result<Self, Self::Error> {
         let content_type = super::content_type::value(request.headers());
         let boundary = parser::parse_boundary(content_type)?;
         let constraints = parser::Constraints::new()

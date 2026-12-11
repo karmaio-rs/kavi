@@ -10,6 +10,7 @@ use crate::{
         body::{BodyLimitExceeded, DEFAULT_BODY_LIMIT},
         header,
     },
+    services::Dependencies,
 };
 
 /// Enforces a hard payload-byte ceiling, including for custom streaming consumers.
@@ -40,8 +41,8 @@ impl Default for BodyLimit {
     }
 }
 
-impl<S> Middleware<S> for BodyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+impl Middleware for BodyLimit {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
         if declared_too_large(request, self.0) {
             return Err(Error::from(BodyLimitExceeded { limit: self.0 }));
         }
@@ -112,8 +113,8 @@ impl ConcurrencyLimit {
     }
 }
 
-impl<S> Middleware<S> for ConcurrencyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+impl Middleware for ConcurrencyLimit {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
         // The semaphore is never closed, so acquisition fails only on overload.
         let permit = if self.queue {
             self.permits.acquire().await.ok()

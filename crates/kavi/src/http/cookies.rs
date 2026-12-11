@@ -2,11 +2,11 @@
 //!
 //! [`CookieJar`] reads request cookies and queues response cookies. Register
 //! [`crate::http::middleware::CookieMiddleware`] outside every cookie-producing
-//! handler and middleware in the scope. The dependency root owns one [`Processor`]
-//! and exposes it through [`crate::dispatch::Provide`]. The middleware borrows
-//! that processor when it emits. Handlers pass the same processor to
-//! [`super::RequestExt::cookies`], or extract [`CookieJar`] with
-//! [`super::RequestExt::extract_head_with`] from a root that provides it.
+//! handler and middleware in the scope. The application's services own one
+//! [`Processor`], and the middleware borrows it when it emits. Handlers inject
+//! the same processor as `&Processor` and pass it to
+//! [`super::RequestExt::cookies`], or to [`super::RequestExt::extract_head_with`]
+//! as the extraction options.
 //!
 //! Incoming and outgoing cookies stay separate. Request cookies preserve
 //! duplicate names. Response cookies are identified by name, path, and domain.
@@ -34,17 +34,15 @@ use http::{
     header::{COOKIE, SET_COOKIE, ToStrError},
 };
 
-use crate::dispatch::Provide;
-
 use super::{Request, RequestExt, Response, extract::FromRequestHead};
 
 /// Request and response cookies for one handler call.
 ///
 /// Obtain a jar with [`RequestExt::cookies`] or [`FromRequestHead`] through
-/// [`RequestExt::extract_head_with`]. Both succeed only after
-/// [`crate::http::middleware::CookieMiddleware`] has marked the request.
-/// The borrowed processor must be the dependency root's processor, because
-/// emission uses that same value. Opening the jar copies the `Cookie` header
+/// [`RequestExt::extract_head_with`], passing the processor. Both succeed only
+/// after [`crate::http::middleware::CookieMiddleware`] has marked the request.
+/// The borrowed processor must be the registered service, because emission
+/// uses that same value. Opening the jar copies the `Cookie` header
 /// values and leaves the request free, so body extraction can run while the
 /// jar is open. Parsing is deferred until a read. The copy is a snapshot:
 /// later changes to the request's headers are not observed.
@@ -125,15 +123,13 @@ impl<'processor> CookieJar<'processor> {
     }
 }
 
-impl<'request, 'processor, S> FromRequestHead<'request, 'processor, S> for CookieJar<'processor>
-where
-    S: Provide<Processor> + ?Sized,
-{
+/// Extracts a jar with the processor passed as the extraction options.
+impl<'request, 'processor> FromRequestHead<'request, 'processor, Processor> for CookieJar<'processor> {
     type Error = CookieError;
 
     #[inline]
-    async fn from_head(request: &'request Request, context: &'processor S) -> Result<Self, Self::Error> {
-        request.cookies(context.provide())
+    async fn from_head(request: &'request Request, processor: &'processor Processor) -> Result<Self, Self::Error> {
+        request.cookies(processor)
     }
 }
 
@@ -199,7 +195,7 @@ pub(crate) fn emit_cookies(
 ///
 /// [`http::Extensions`] stores `Clone + Send + Sync` values. This marker meets
 /// that bound and carries no processor; the middleware borrows that from the
-/// dependency root when it emits.
+/// registered service when it emits.
 #[derive(Clone, Copy)]
 struct CookiesEnabled;
 

@@ -4,23 +4,27 @@
 //! [`FromRequestBody`] receives the remaining body by ownership. Invoke them
 //! through [`super::RequestExt::extract_head`] and [`super::RequestExt::extract_body`].
 //! Extractor failures remain typed and can be converted into [`crate::Error`].
-//! Service-aware calls use [`super::RequestExt::extract_head_with`] and
-//! [`super::RequestExt::extract_body_with`] with an explicit borrowed service or
-//! dependency root. Extractors may await resource acquisition or validation.
-//! Neither the context nor the extractor future needs to be `Send` or `Sync`.
+//! [`super::RequestExt::extract_head_with`] and
+//! [`super::RequestExt::extract_body_with`] pass explicit options, such as
+//! limits or a configuration value. Extractors may await I/O or validation.
+//! Neither the options nor the extractor future needs to be `Send` or `Sync`.
 //!
-//! Request and context lifetimes are independent. Outputs may borrow metadata
-//! from the request, services from the context, or both. A request borrow prevents
-//! moving or mutating the request while that borrow remains in use. Independent
-//! lifetimes let context-only outputs avoid prolonging the request borrow;
+//! An extractor that needs a service, such as a user lookup, reaches it through
+//! the ambient [`crate::context`] or [`crate::service`], because it runs
+//! inside the request's unit of work.
+//!
+//! Request and options lifetimes are independent. Outputs may borrow metadata
+//! from the request, the options, or both. A request borrow prevents moving or
+//! mutating the request while that borrow remains in use. Independent
+//! lifetimes let options-only outputs avoid prolonging the request borrow;
 //! relationships imposed by custom implementations are still enforced by Rust.
-//! Body extractors
-//! may borrow metadata or context, but must own data from their consumed body.
+//! Body extractors may borrow metadata or options, but must own data from
+//! their consumed body.
 //!
-//! Buffered body extractors accept [`BufferedBodyLimit`] as their explicit context;
+//! Buffered body extractors accept [`BufferedBodyLimit`] as their options;
 //! streaming multipart extraction accepts [`super::multipart::MultipartLimits`].
-//! Unit context uses fixed defaults. Application services and configuration stay
-//! outside the request; these extractors do not inspect extensions for limits.
+//! Unit options use fixed defaults. These extractors do not inspect extensions
+//! for limits.
 //!
 //! Streaming form uploads use [`super::multipart::Multipart`].
 //! With `typed-headers`, `TypedHeader` extracts a header through the
@@ -33,8 +37,6 @@ use std::fmt;
 use headers::{Header, HeaderMapExt, HeaderName};
 use serde::de::DeserializeOwned;
 
-use crate::dispatch::Provide;
-
 use super::{
     Body, HeaderMap, Request, RoutingInfo,
     body::{BufferedBodyLimit, CollectError, Error as BodySourceError},
@@ -44,8 +46,8 @@ use super::{
 ///
 /// Checks that the `Content-Type` header is `application/json` before consuming the body.
 /// The body is collected and deserialized into `T`.
-/// Pass [`BufferedBodyLimit`] to explicit-context extraction to configure the
-/// collection budget; unit context uses 2 MiB.
+/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
+/// collection budget; unit options use 2 MiB.
 /// Use [`crate::http::response::JsonResponse`] to return JSON from a controller.
 ///
 /// # Errors
@@ -69,19 +71,19 @@ pub enum JsonError {
     Deserialize(#[from] serde_json::Error),
 }
 
-impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's> for Json<T> {
+impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o> for Json<T> {
     type Error = JsonError;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'s ()) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
         Self::from_body(request, body, &BufferedBodyLimit::default()).await
     }
 }
 
-impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's, BufferedBodyLimit> for Json<T> {
+impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o, BufferedBodyLimit> for Json<T> {
     type Error = JsonError;
 
-    async fn from_body(request: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
         // Check content type
         if !super::content_type::parse(request.headers()).is_some_and(|m| {
             m.type_() == mime::APPLICATION && (m.subtype() == mime::JSON || m.suffix() == Some(mime::JSON))
@@ -99,8 +101,8 @@ impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's, BufferedBodyLimit> for
 /// Extracts and deserializes a form-urlencoded request body.
 ///
 /// Checks that the `Content-Type` header is `application/x-www-form-urlencoded` before consuming the body.
-/// Pass [`BufferedBodyLimit`] to explicit-context extraction to configure the
-/// collection budget; unit context uses 2 MiB.
+/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
+/// collection budget; unit options use 2 MiB.
 ///
 /// # Errors
 ///
@@ -123,19 +125,19 @@ pub enum FormError {
     Deserialize(#[from] serde_qs::Error),
 }
 
-impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's> for Form<T> {
+impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o> for Form<T> {
     type Error = FormError;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'s ()) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
         Self::from_body(request, body, &BufferedBodyLimit::default()).await
     }
 }
 
-impl<'r, 's, T: DeserializeOwned> FromRequestBody<'r, 's, BufferedBodyLimit> for Form<T> {
+impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o, BufferedBodyLimit> for Form<T> {
     type Error = FormError;
 
-    async fn from_body(request: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
         if super::content_type::parse(request.headers())
             .is_none_or(|m| m.essence_str() != "application/x-www-form-urlencoded")
         {
@@ -174,11 +176,11 @@ pub enum PathError {
     Deserialize(#[from] serde::de::value::Error),
 }
 
-impl<'r, 's, T: DeserializeOwned, S: ?Sized> FromRequestHead<'r, 's, S> for Path<T> {
+impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Path<T> {
     type Error = PathError;
 
     #[inline]
-    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
         let params = request.extensions().get::<RoutingInfo>().ok_or(PathError::Missing)?;
         let value = T::deserialize(crate::support::serde::Pairs(params.params()))?;
         Ok(Path(value))
@@ -202,11 +204,11 @@ pub enum QueryError {
     Deserialize(#[from] serde_qs::Error),
 }
 
-impl<'r, 's, T: DeserializeOwned, S: ?Sized> FromRequestHead<'r, 's, S> for Query<T> {
+impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Query<T> {
     type Error = QueryError;
 
     #[inline]
-    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
         let query = request.uri().query().unwrap_or("");
         let value = serde_qs::from_str(query)?;
         Ok(Query(value))
@@ -217,8 +219,8 @@ impl<'r, 's, T: DeserializeOwned, S: ?Sized> FromRequestHead<'r, 's, S> for Quer
 ///
 /// This consumes the remaining body. Subsequent body extraction sees an empty
 /// body unless application code explicitly replaces it.
-/// Pass [`BufferedBodyLimit`] to explicit-context extraction to configure the
-/// collection budget; unit context uses 2 MiB.
+/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
+/// collection budget; unit options use 2 MiB.
 ///
 /// # Errors
 ///
@@ -233,19 +235,19 @@ pub enum BodyError {
     Collect(#[from] CollectError<BodySourceError>),
 }
 
-impl<'r, 's> FromRequestBody<'r, 's> for Bytes {
+impl<'r, 'o> FromRequestBody<'r, 'o> for Bytes {
     type Error = BodyError;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'s ()) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
         Self::from_body(request, body, &BufferedBodyLimit::default()).await
     }
 }
 
-impl<'r, 's> FromRequestBody<'r, 's, BufferedBodyLimit> for Bytes {
+impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Bytes {
     type Error = BodyError;
 
-    async fn from_body(_: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
+    async fn from_body(_: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
         let collected = body.collect(limit.0).await?;
         Ok(Bytes(collected.into_parts().0))
     }
@@ -255,8 +257,8 @@ impl<'r, 's> FromRequestBody<'r, 's, BufferedBodyLimit> for Bytes {
 ///
 /// This consumes the remaining body. Subsequent body extraction sees an empty
 /// body unless application code explicitly replaces it.
-/// Pass [`BufferedBodyLimit`] to explicit-context extraction to configure the
-/// collection budget; unit context uses 2 MiB.
+/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
+/// collection budget; unit options use 2 MiB.
 ///
 /// # Errors
 ///
@@ -275,19 +277,19 @@ pub enum TextError {
     Utf8(#[from] std::str::Utf8Error),
 }
 
-impl<'r, 's> FromRequestBody<'r, 's> for Text {
+impl<'r, 'o> FromRequestBody<'r, 'o> for Text {
     type Error = TextError;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'s ()) -> Result<Self, Self::Error> {
+    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
         Self::from_body(request, body, &BufferedBodyLimit::default()).await
     }
 }
 
-impl<'r, 's> FromRequestBody<'r, 's, BufferedBodyLimit> for Text {
+impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Text {
     type Error = TextError;
 
-    async fn from_body(_: &'r Request, body: Body, limit: &'s BufferedBodyLimit) -> Result<Self, Self::Error> {
+    async fn from_body(_: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
         let collected = body.collect(limit.0).await?;
         let bytes = collected.into_parts().0;
         let text = String::from_utf8(Vec::from(bytes)).map_err(|error| error.utf8_error())?;
@@ -298,23 +300,23 @@ impl<'r, 's> FromRequestBody<'r, 's, BufferedBodyLimit> for Text {
 /// Extracts the raw [`HeaderMap`] from the request.
 ///
 /// The default `RawHeaders` clones the headers. `RawHeaders<&HeaderMap>` borrows
-/// them for the request lifetime without cloning. Both ignore the supplied context.
+/// them for the request lifetime without cloning. Both ignore the supplied options.
 pub struct RawHeaders<T = HeaderMap>(pub T);
 
-impl<'r, 's, S: ?Sized> FromRequestHead<'r, 's, S> for RawHeaders {
+impl<'r, 'o, O: ?Sized> FromRequestHead<'r, 'o, O> for RawHeaders {
     type Error = std::convert::Infallible;
 
     #[inline]
-    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
         Ok(Self(request.headers().clone()))
     }
 }
 
-impl<'r, 's, S: ?Sized> FromRequestHead<'r, 's, S> for RawHeaders<&'r HeaderMap> {
+impl<'r, 'o, O: ?Sized> FromRequestHead<'r, 'o, O> for RawHeaders<&'r HeaderMap> {
     type Error = std::convert::Infallible;
 
     #[inline]
-    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
         Ok(Self(request.headers()))
     }
 }
@@ -331,7 +333,7 @@ impl<'r, 's, S: ?Sized> FromRequestHead<'r, 's, S> for RawHeaders<&'r HeaderMap>
 /// validating all ranges; consumers must validate ranges before using them.
 ///
 /// Use [`Self::optional`] when absence is acceptable but malformed input is not.
-/// This extractor ignores its context and does not require `Send` or `Sync`.
+/// This extractor ignores its options and does not require `Send` or `Sync`.
 #[cfg(feature = "typed-headers")]
 pub struct TypedHeader<T>(pub T);
 
@@ -354,10 +356,10 @@ impl<T: Header> TypedHeader<T> {
 }
 
 #[cfg(feature = "typed-headers")]
-impl<'r, 's, T: Header, S: ?Sized> FromRequestHead<'r, 's, S> for TypedHeader<T> {
+impl<'r, 'o, T: Header, O: ?Sized> FromRequestHead<'r, 'o, O> for TypedHeader<T> {
     type Error = TypedHeaderError;
 
-    async fn from_head(request: &'r Request, _: &'s S) -> Result<Self, Self::Error> {
+    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
         Self::optional(request.headers())?.ok_or_else(|| TypedHeaderError {
             name: T::name(),
             reason: TypedHeaderErrorReason::Missing,
@@ -421,51 +423,35 @@ impl std::error::Error for TypedHeaderError {
     }
 }
 
-/// Borrows an existing service from an explicitly supplied dependency root.
-///
-/// Uses [`Provide`] to project the exact type `T`, including unsized trait-object
-/// views. This requires neither cloning nor thread-safe services. The result
-/// borrows only the supplied context and does not retain the extractor's request borrow.
-/// Acquisition and validation belong in custom service-aware extractors.
-pub struct Dependency<'s, T: ?Sized>(pub &'s T);
-
-impl<'r, 's, T: ?Sized, S: Provide<T> + ?Sized> FromRequestHead<'r, 's, S> for Dependency<'s, T> {
-    type Error = std::convert::Infallible;
-
-    #[inline]
-    async fn from_head(_: &'r Request, context: &'s S) -> Result<Self, Self::Error> {
-        Ok(Self(context.provide()))
-    }
-}
-
 /// Extracts typed data from request metadata without consuming the body.
 ///
 /// This trait is implemented by extractors that do **not** consume the body.
 /// Extraction may await I/O, such as authentication or tenant lookup,
 /// while borrowing the request immutably and preserving the body.
 ///
-/// Built-in implementations include [`Query`], [`Path`], [`RawHeaders`], and [`Dependency`].
+/// Built-in implementations include [`Query`], [`Path`], and [`RawHeaders`].
 /// With the `cookies` feature, cookie jars are also available as head extractors.
 /// JSON extraction consumes the body instead.
 /// See [`FromRequestBody`] for body-consuming extractors.
 ///
-/// `S` is an explicitly supplied context, defaulting to `()`. It may be a narrow
-/// service, an unsized interface, or a root satisfying [`Provide`] bounds. The
-/// context is borrowed for `'s`, independently of the request's `'r` lifetime.
+/// `O` is the explicitly supplied options, defaulting to `()`. Options carry
+/// limits and configuration; an extractor that needs a service reaches it
+/// through the ambient [`crate::context`] or [`crate::service`]. Options are
+/// borrowed for `'o`, independently of the request's `'r` lifetime.
 /// Implementations can return values borrowing either input and can await I/O.
-/// Stateless implementations can be generic over any `S` and ignore it. No
-/// `Clone`, `Send`, `Sync`, or `'static` bounds are required by this contract.
+/// Implementations without options can be generic over any `O` and ignore it.
+/// No `Clone`, `Send`, `Sync`, or `'static` bounds are required by this contract.
 ///
-/// [`super::RequestExt::extract_head`] supplies unit context;
-/// [`super::RequestExt::extract_head_with`] supplies the caller's explicit context.
-/// Context values are never installed in request extensions by extraction.
+/// [`super::RequestExt::extract_head`] supplies unit options;
+/// [`super::RequestExt::extract_head_with`] supplies the caller's options.
+/// Options are never installed in request extensions by extraction.
 #[allow(async_fn_in_trait)]
-pub trait FromRequestHead<'r, 's, S: ?Sized = ()>: Sized {
+pub trait FromRequestHead<'r, 'o, O: ?Sized = ()>: Sized {
     /// The error type returned when extraction fails.
     type Error;
 
     /// Extracts the value while borrowing the request immutably. The body is preserved.
-    async fn from_head(request: &'r Request, context: &'s S) -> Result<Self, Self::Error>;
+    async fn from_head(request: &'r Request, options: &'o O) -> Result<Self, Self::Error>;
 }
 
 /// Extracts typed data from the request body.
@@ -478,16 +464,16 @@ pub trait FromRequestHead<'r, 's, S: ?Sized = ()>: Sized {
 ///
 /// Built-in implementations include [`Json`], [`Form`], [`Bytes`], [`Text`], and [`super::multipart::Multipart`].
 ///
-/// `S` and the independent request and context lifetimes follow [`FromRequestHead`].
-/// Outputs may borrow request metadata or context; data read from the separately
+/// `O` and the independent request and options lifetimes follow [`FromRequestHead`].
+/// Outputs may borrow request metadata or options; data read from the separately
 /// owned body must remain owned by the output. Extraction does not lend buffers
 /// from a collected body. Implementations can await service access and body I/O
 /// without `Clone`, `Send`, `Sync`, or `'static` bounds.
 ///
-/// [`super::RequestExt::extract_body`] supplies unit context;
-/// [`super::RequestExt::extract_body_with`] supplies the caller's explicit context.
+/// [`super::RequestExt::extract_body`] supplies unit options;
+/// [`super::RequestExt::extract_body_with`] supplies the caller's options.
 #[allow(async_fn_in_trait)]
-pub trait FromRequestBody<'r, 's, S: ?Sized = ()>: Sized {
+pub trait FromRequestBody<'r, 'o, O: ?Sized = ()>: Sized {
     /// The error type returned when extraction fails.
     type Error;
 
@@ -496,7 +482,7 @@ pub trait FromRequestBody<'r, 's, S: ?Sized = ()>: Sized {
     /// The separately owned body is consumed by this call.
     /// The borrowed request retains its head and extensions throughout extraction.
     /// Trailers are available via the [`vakya::body::Collected`] result.
-    async fn from_body(request: &'r Request, body: Body, context: &'s S) -> Result<Self, Self::Error>;
+    async fn from_body(request: &'r Request, body: Body, options: &'o O) -> Result<Self, Self::Error>;
 }
 
 /// Errors produced when extracting a typed path parameter.

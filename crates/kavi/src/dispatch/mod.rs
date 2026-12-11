@@ -12,17 +12,18 @@
 //! panics and passes them to the same error handler.
 //!
 //! Request data remains on the request; Next stores only the remaining call
-//! structure. Typed application dependencies are bound separately through Provide.
-//! Calls can borrow the request, handler, and services across await points without
-//! Send or Sync requirements.
+//! structure. Services come from the worker's [`crate::services::Services`]:
+//! each handler declares the services it needs as
+//! [`Controller::REQUIREMENTS`] or [`Middleware::REQUIREMENTS`], the
+//! application checks them when it is built, and every call resolves them
+//! through precomputed keys. Calls can borrow the request, handler, and
+//! services across await points without Send or Sync requirements.
 //!
 //! Use [`macro@controller`] and [`macro@middleware`] to declare borrowed or
-//! explicitly cloned application dependencies as function parameters. Router
-//! compilation binds all handlers to one shared dependency owner.
+//! explicitly cloned services as function parameters.
 
 mod binding;
 mod controller;
-mod dependencies;
 mod middleware;
 mod next;
 
@@ -31,7 +32,6 @@ use std::{future::Future, pin::Pin};
 use crate::{Error, http::Response};
 
 pub use controller::Controller;
-pub use dependencies::Provide;
 pub use kavi_macros::{controller, middleware};
 pub use middleware::Middleware;
 pub use next::Next;

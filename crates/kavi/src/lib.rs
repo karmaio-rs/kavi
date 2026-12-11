@@ -24,12 +24,12 @@
 //! ```
 //!
 //! Framework failures carry their own status. Give an application error type a
-//! status with `#[derive(HttpStatus)]` and [`ApplicationBuilder::error_status`], or map a
-//! foreign type with [`ApplicationBuilder::map_error_status`]; other sources
+//! status with `#[derive(HttpStatus)]` and [`foundation::Configuration::error_status`], or map a
+//! foreign type with [`foundation::Configuration::map_error_status`]; other sources
 //! respond with a 500. [`Application`] also contains panics and passes them to
 //! the same [`ErrorHandler`], which renders a generic 500 so the caller never
 //! sees the panic's message. Replace the handler with
-//! [`ApplicationBuilder::error_handler`].
+//! [`foundation::Configuration::error_handler`].
 
 #![forbid(unsafe_code)]
 
@@ -39,12 +39,14 @@ pub mod dispatch;
 pub mod foundation;
 pub mod http;
 pub mod routing;
+pub mod services;
 pub mod support;
 pub mod task;
 
 pub use context::report;
 pub use foundation::Error;
 pub use foundation::{
-    Application, ApplicationBuilder, DefaultErrorHandler, ErrorContext, ErrorHandler, HttpStatus, OrAbort, PanicError,
+    Application, Blueprint, DefaultErrorHandler, ErrorContext, ErrorHandler, HttpStatus, OrAbort, PanicError,
 };
-pub use kavi_macros::{Dependencies, HttpStatus, controller, middleware};
+pub use kavi_macros::{HttpStatus, Provider, controller, middleware, scoped, shared, singleton};
+pub use services::{Provider, service};

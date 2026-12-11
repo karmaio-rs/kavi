@@ -12,22 +12,24 @@ use crate::{
         defer_middleware,
     },
     http::Method,
+    services::Services,
 };
+
+use super::MissingService;
 
 /// Collects routes, resources, groups, and a root fallback for validation at startup.
 ///
 /// Method registration returns a [`Route`] handle for naming and middleware.
 /// Groups inherit path and name prefixes and middleware. Merged routers retain
-/// their middleware scopes. [`Self::build_with_dependencies`] binds declarations
-/// to one application-owned context and compiles an immutable [`RoutingTable`].
+/// their middleware scopes. When the application is built, the router binds
+/// every controller and middleware to the worker's
+/// [`crate::services::Services`], checks that the services each one declares
+/// are registered, and compiles an immutable [`RoutingTable`].
 /// Router middleware covers its entire scope, regardless of when routes are
 /// registered. At the root it also wraps fallbacks, misses, and routing errors.
-/// Controllers and middleware need not be `Send` or `Sync`.
-/// `S` is the dependency root required by the declarations, checked at registration.
-/// The router does not own that root until compilation. Injection borrows services
-/// or explicitly clones annotated owned parameters, without placing them in the
-/// HTTP request. Construct runtime-bound services on their worker and retain the
-/// context for application lifecycle management.
+/// Controllers and middleware need not be `Send` or `Sync`. Each worker builds
+/// its own router, so routes are registered in `Provider::routes` or the
+/// application's `with_routes`.
 ///
 /// Patterns support: `/users/{id}`, `/{file}.json`, and
 /// `/files/{*rest}`. Literal braces are escaped as `{{` and `}}`. Recognition
@@ -37,34 +39,25 @@ use crate::{
 /// Unicode literals are encoded in both declaration styles. [`TypedPath`] supports
 /// typed registration without changing the controller's request contract.
 #[must_use]
-pub struct Router<S = ()> {
-    scope: Scope<S>,
+pub struct Router {
+    scope: Scope,
 }
 
-struct Scope<S> {
-    declarations: Vec<Declaration<S>>,
-    middleware: Vec<MiddlewareFactory<S>>,
+#[derive(Default)]
+struct Scope {
+    declarations: Vec<Declaration>,
+    middleware: Vec<MiddlewareFactory>,
 }
 
-impl<S> Default for Scope<S> {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            declarations: Vec::new(),
-            middleware: Vec::new(),
-        }
-    }
+enum Declaration {
+    Route(RouteDeclaration),
+    Group(Group, Scope, &'static Location<'static>),
+    Resource(Resource, Scope, &'static Location<'static>),
+    Merge(Scope),
+    Fallback(ControllerFactory, &'static Location<'static>),
 }
 
-enum Declaration<S> {
-    Route(RouteDeclaration<S>),
-    Group(Group, Scope<S>, &'static Location<'static>),
-    Resource(Resource, Scope<S>, &'static Location<'static>),
-    Merge(Scope<S>),
-    Fallback(ControllerFactory<S>, &'static Location<'static>),
-}
-
-impl<S: 'static> Default for Router<S> {
+impl Default for Router {
     #[inline]
     fn default() -> Self {
         Self::new()
@@ -72,23 +65,25 @@ impl<S: 'static> Default for Router<S> {
 }
 
 impl Router {
-    /// Compiles declarations that require no application dependencies.
-    ///
-    /// # Errors
-    /// Returns [`BuildError`] for invalid or conflicting declarations.
-    #[inline]
-    pub fn build(self) -> Result<RoutingTable, BuildError> {
-        self.build_with_dependencies(Rc::new(()))
-    }
-}
-
-impl<S: 'static> Router<S> {
-    /// Creates empty route declarations requiring application dependencies of type `S`.
+    /// Creates empty route declarations.
     #[inline]
     pub fn new() -> Self {
         Self {
             scope: Scope::default(),
         }
+    }
+
+    /// Compiles declarations whose controllers and middleware need no services.
+    ///
+    /// An application compiles its routers itself, against its services. Use
+    /// this for a standalone routing table, such as one that only generates URLs.
+    ///
+    /// # Errors
+    /// Returns [`BuildError`] for invalid or conflicting declarations, and
+    /// [`BuildError::MissingServices`] when any handler declares a service.
+    #[inline]
+    pub fn build(self) -> Result<RoutingTable, BuildError> {
+        self.compile(&Rc::new(Services::empty()))
     }
 
     /// Adds middleware to this router's whole scope in registration order.
@@ -99,8 +94,9 @@ impl<S: 'static> Router<S> {
     /// middleware. A merged router's middleware covers its imported endpoints,
     /// including its fallback, without wrapping siblings or general routing errors.
     /// It applies to routes registered before or after this call. All chains are
-    /// compiled by [`Self::build_with_dependencies`].
-    pub fn middleware<M: Middleware<S>>(&mut self, middleware: M) -> &mut Self {
+    /// compiled when the application is built.
+    #[track_caller]
+    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
         self.scope.middleware.push(defer_middleware(middleware));
         self
     }
@@ -109,7 +105,7 @@ impl<S: 'static> Router<S> {
     ///
     /// Extension methods are supported. Invalid declarations fail at build time.
     #[track_caller]
-    pub fn on<C: Controller<S>>(&mut self, method: Method, path: impl Into<String>, controller: C) -> Route<'_, S> {
+    pub fn on<C: Controller>(&mut self, method: Method, path: impl Into<String>, controller: C) -> Route<'_> {
         self.methods([method], path, controller)
     }
 
@@ -117,12 +113,12 @@ impl<S: 'static> Router<S> {
     ///
     /// An empty list, repeated methods, or duplicate registrations fail at build time.
     #[track_caller]
-    pub fn methods<C: Controller<S>>(
+    pub fn methods<C: Controller>(
         &mut self,
         methods: impl IntoIterator<Item = Method>,
         path: impl Into<String>,
         controller: C,
-    ) -> Route<'_, S> {
+    ) -> Route<'_> {
         self.register(methods, DeclarationPattern::Text(path.into()), controller)
     }
 
@@ -131,8 +127,8 @@ impl<S: 'static> Router<S> {
         &mut self,
         methods: impl IntoIterator<Item = Method>,
         pattern: DeclarationPattern,
-        controller: impl Controller<S>,
-    ) -> Route<'_, S> {
+        controller: impl Controller,
+    ) -> Route<'_> {
         self.scope.declarations.push(Declaration::Route(RouteDeclaration {
             pattern,
             constraints: Vec::new(),
@@ -153,7 +149,7 @@ impl<S: 'static> Router<S> {
     /// The controller still takes one mutable request reference. Extract the path
     /// value inside the controller through [`crate::http::RequestExt::extract_head`].
     #[track_caller]
-    pub fn typed_on<P: TypedPath>(&mut self, method: Method, controller: impl Controller<S>) -> Route<'_, S> {
+    pub fn typed_on<P: TypedPath>(&mut self, method: Method, controller: impl Controller) -> Route<'_> {
         self.typed_methods::<P>([method], controller)
     }
 
@@ -165,8 +161,8 @@ impl<S: 'static> Router<S> {
     pub fn typed_methods<P: TypedPath>(
         &mut self,
         methods: impl IntoIterator<Item = Method>,
-        controller: impl Controller<S>,
-    ) -> Route<'_, S> {
+        controller: impl Controller,
+    ) -> Route<'_> {
         self.register(methods, DeclarationPattern::Typed(P::pattern().clone()), controller)
     }
 
@@ -195,7 +191,7 @@ impl<S: 'static> Router<S> {
     /// Configuration and route conflicts are validated when the router is built.
     /// Each action's registration location is preserved for diagnostics.
     #[track_caller]
-    pub fn resource(&mut self, resource: Resource, configure: impl FnOnce(&mut ResourceRoutes<'_, S>)) -> &mut Self {
+    pub fn resource(&mut self, resource: Resource, configure: impl FnOnce(&mut ResourceRoutes<'_>)) -> &mut Self {
         let mut router = Self::new();
         configure(&mut ResourceRoutes::from_router(&mut router, &resource));
         self.scope
@@ -209,8 +205,7 @@ impl<S: 'static> Router<S> {
     /// Declaration order is preserved. Parent prefixes, constraints, and middleware
     /// apply to imported routes. Imported middleware wraps only those endpoints,
     /// including an imported root fallback, and runs after parent middleware.
-    /// Both routers require the same dependency type and bind to the same owner
-    /// when built. Merging a fallback into a group or registering multiple root
+    /// Both routers bind to the same worker's services when built. Merging a fallback into a group or registering multiple root
     /// fallbacks fails at build time. General routing errors use only the outer
     /// router's middleware.
     pub fn merge(&mut self, other: Self) -> &mut Self {
@@ -224,23 +219,18 @@ impl<S: 'static> Router<S> {
     /// It does not handle unsupported methods, malformed captures, or controller errors.
     /// Multiple fallbacks or a fallback within a group fail at build time.
     #[track_caller]
-    pub fn fallback<C: Controller<S>>(&mut self, controller: C) -> &mut Self {
+    pub fn fallback<C: Controller>(&mut self, controller: C) -> &mut Self {
         self.scope
             .declarations
             .push(Declaration::Fallback(defer_controller(controller), Location::caller()));
         self
     }
 
-    /// Binds one shared application context and compiles validated routing declarations.
+    /// Binds every handler to the worker's services and compiles validated routing declarations.
     ///
-    /// The context need not implement `Clone`, `Send`, or `Sync`. Every controller
-    /// and middleware projects from the same owner, retained by bound endpoints.
-    /// This includes all groups, merged scopes, route middleware, and the fallback.
-    /// Borrowed bindings do not clone their targets; owned macro bindings clone
-    /// only when explicitly annotated. Keep an application-owned `Rc` clone for
-    /// jobs, tasks, and asynchronous shutdown.
-    /// The resulting table erases the dependency type and does not initialize or
-    /// shut down services.
+    /// Every controller and middleware, including those in groups, merged
+    /// scopes, and the fallback, resolves its declared services to keys in
+    /// `services`. Missing services are collected across the whole router.
     ///
     /// GET supplies implicit HEAD, with explicit HEAD preferred for the same
     /// shape. Names are globally unique, including on identical paths.
@@ -249,19 +239,30 @@ impl<S: 'static> Router<S> {
     ///
     /// # Errors
     /// Returns [`BuildError`] for invalid or conflicting declarations, with their
-    /// registration locations. A failed build consumes all declarations and does
-    /// not expose a partially compiled table.
-    pub fn build_with_dependencies(self, dependencies: Rc<S>) -> Result<RoutingTable, BuildError> {
-        let mut compiler = Compiler::default();
-        let table_chain = compiler.inherit(&[], self.scope.middleware, &dependencies);
+    /// registration locations, and [`BuildError::MissingServices`] listing every
+    /// handler whose services aren't registered. A failed build consumes all
+    /// declarations and does not expose a partially compiled table.
+    pub(crate) fn compile(self, services: &Rc<Services>) -> Result<RoutingTable, BuildError> {
+        let mut compiler = Compiler {
+            services,
+            routes: Vec::new(),
+            endpoints: Vec::new(),
+            names: HashMap::new(),
+            middleware: Vec::new(),
+            fallback: None,
+            missing: Vec::new(),
+        };
+        let table_chain = compiler.inherit(&[], self.scope.middleware);
         compiler.compile(
             self.scope.declarations,
             &Pattern::parse("/").expect("static root pattern"),
             "",
             &table_chain,
             true,
-            &dependencies,
         )?;
+        if !compiler.missing.is_empty() {
+            return Err(BuildError::MissingServices(compiler.missing));
+        }
 
         let paths = compile_methods(&compiler.routes)?;
 
@@ -279,16 +280,16 @@ impl<S: 'static> Router<S> {
 
 macro_rules! methods {
     ($($name:ident, $typed:ident => $method:ident),+ $(,)?) => {$(
-        impl<S: 'static> Router<S> {
+        impl Router {
             #[doc = concat!("Registers a controller for `", stringify!($method), "` requests.")]
             #[track_caller]
-            pub fn $name<C: Controller<S>>(&mut self, path: impl Into<String>, controller: C) -> Route<'_, S> {
+            pub fn $name<C: Controller>(&mut self, path: impl Into<String>, controller: C) -> Route<'_> {
                 self.on(Method::$method, path, controller)
             }
 
             #[doc = concat!("Registers a controller for `", stringify!($method), "` using a typed path's pattern.")]
             #[track_caller]
-            pub fn $typed<P: TypedPath>(&mut self, controller: impl Controller<S>) -> Route<'_, S> {
+            pub fn $typed<P: TypedPath>(&mut self, controller: impl Controller) -> Route<'_> {
                 self.typed_on::<P>(Method::$method, controller)
             }
         }
@@ -307,24 +308,25 @@ methods! {
     trace, typed_trace => TRACE,
 }
 
-#[derive(Default)]
-struct Compiler {
+struct Compiler<'s> {
+    services: &'s Rc<Services>,
     routes: Vec<RouteInfo>,
     endpoints: Vec<Endpoint>,
     names: HashMap<String, usize>,
     middleware: Vec<Box<dyn ErasedMiddleware>>,
     fallback: Option<(Endpoint, &'static Location<'static>)>,
+    /// Services that bound handlers declare but nothing registers.
+    missing: Vec<MissingService>,
 }
 
-impl Compiler {
-    fn compile<S: 'static>(
+impl Compiler<'_> {
+    fn compile(
         &mut self,
-        declarations: Vec<Declaration<S>>,
+        declarations: Vec<Declaration>,
         prefix: &Pattern,
         name_prefix: &str,
         inherited: &[usize],
         root: bool,
-        dependencies: &Rc<S>,
     ) -> Result<(), BuildError> {
         for declaration in declarations {
             match declaration {
@@ -389,7 +391,7 @@ impl Compiler {
                         self.names.insert(name.clone(), self.routes.len());
                     }
 
-                    let chain = self.inherit(inherited, route.middleware, dependencies);
+                    let chain = self.inherit(inherited, route.middleware);
 
                     self.routes.push(RouteInfo {
                         pattern,
@@ -398,10 +400,11 @@ impl Compiler {
                         location: route.location,
                     });
 
-                    self.endpoints.push(Endpoint {
-                        controller: (route.controller)(Rc::clone(dependencies)),
-                        chain,
-                    });
+                    // An unbound controller is recorded as missing; the build
+                    // fails before the table is exposed.
+                    if let Some(controller) = route.controller.bind(self.services, &mut self.missing) {
+                        self.endpoints.push(Endpoint { controller, chain });
+                    }
                 }
                 Declaration::Group(group, scope, location) => {
                     let mut group_prefix = Pattern::parse(&group.prefix).map_err(|source| BuildError::Pattern {
@@ -430,15 +433,8 @@ impl Compiler {
                             })?;
                     }
                     let name_prefix = format!("{name_prefix}{}", group.name_prefix);
-                    let chain = self.inherit(inherited, scope.middleware, dependencies);
-                    self.compile(
-                        scope.declarations,
-                        &group_prefix,
-                        &name_prefix,
-                        &chain,
-                        false,
-                        dependencies,
-                    )?;
+                    let chain = self.inherit(inherited, scope.middleware);
+                    self.compile(scope.declarations, &group_prefix, &name_prefix, &chain, false)?;
                 }
                 Declaration::Resource(resource, scope, location) => {
                     let group = resource.into_group(location)?;
@@ -448,12 +444,11 @@ impl Compiler {
                         name_prefix,
                         inherited,
                         root,
-                        dependencies,
                     )?;
                 }
                 Declaration::Merge(scope) => {
-                    let chain = self.inherit(inherited, scope.middleware, dependencies);
-                    self.compile(scope.declarations, prefix, name_prefix, &chain, root, dependencies)?;
+                    let chain = self.inherit(inherited, scope.middleware);
+                    self.compile(scope.declarations, prefix, name_prefix, &chain, root)?;
                 }
                 Declaration::Fallback(controller, location) => {
                     if !root {
@@ -465,31 +460,30 @@ impl Compiler {
                             second: location,
                         });
                     }
-                    self.fallback = Some((
-                        Endpoint {
-                            controller: controller(Rc::clone(dependencies)),
-                            chain: inherited.to_vec(),
-                        },
-                        location,
-                    ));
+                    if let Some(controller) = controller.bind(self.services, &mut self.missing) {
+                        self.fallback = Some((
+                            Endpoint {
+                                controller,
+                                chain: inherited.to_vec(),
+                            },
+                            location,
+                        ));
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    fn inherit<S: 'static>(
-        &mut self,
-        inherited: &[usize],
-        middleware: Vec<MiddlewareFactory<S>>,
-        dependencies: &Rc<S>,
-    ) -> Vec<usize> {
+    fn inherit(&mut self, inherited: &[usize], middleware: Vec<MiddlewareFactory>) -> Vec<usize> {
         let mut chain = Vec::with_capacity(inherited.len() + middleware.len());
         chain.extend_from_slice(inherited);
-        chain.extend(self.middleware.len()..self.middleware.len() + middleware.len());
-        self.middleware
-            .extend(middleware.into_iter().map(|bind| bind(Rc::clone(dependencies))));
-
+        for factory in middleware {
+            if let Some(middleware) = factory.bind(self.services, &mut self.missing) {
+                chain.push(self.middleware.len());
+                self.middleware.push(middleware);
+            }
+        }
         chain
     }
 }

@@ -11,28 +11,28 @@ pub(super) enum DeclarationPattern {
     Typed(Pattern),
 }
 
-/// A route configuration handle borrowing its router's typed declaration.
+/// A route configuration handle borrowing its router's declaration.
 ///
 /// One controller serves every explicitly registered method. Middleware applies
 /// to the whole declaration, including implicit HEAD for GET. Neither the
 /// controller nor middleware is cloned or required to be `Send` or `Sync`.
 /// Configuration methods mutate the registered declaration and support chaining.
 /// Dropping the handle leaves its declaration registered in the router.
-pub struct Route<'a, S = ()> {
-    pub(super) declaration: &'a mut RouteDeclaration<S>,
+pub struct Route<'a> {
+    pub(super) declaration: &'a mut RouteDeclaration,
 }
 
-pub(super) struct RouteDeclaration<S> {
+pub(super) struct RouteDeclaration {
     pub(super) pattern: DeclarationPattern,
     pub(super) constraints: Vec<(String, String)>,
     pub(super) methods: Vec<Method>,
-    pub(super) controller: ControllerFactory<S>,
-    pub(super) middleware: Vec<MiddlewareFactory<S>>,
+    pub(super) controller: ControllerFactory,
+    pub(super) middleware: Vec<MiddlewareFactory>,
     pub(super) name: Option<String>,
     pub(super) location: &'static Location<'static>,
 }
 
-impl<S: 'static> Route<'_, S> {
+impl Route<'_> {
     /// Assigns a name, qualified by the containing groups' name prefixes.
     ///
     /// The final name must be nonempty and unique across all route declarations.
@@ -55,7 +55,8 @@ impl<S: 'static> Route<'_, S> {
     ///
     /// It runs after table and group middleware, only when this route is selected
     /// and its captures have been decoded successfully.
-    pub fn middleware<M: Middleware<S>>(&mut self, middleware: M) -> &mut Self {
+    #[track_caller]
+    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
         self.declaration.middleware.push(defer_middleware(middleware));
         self
     }

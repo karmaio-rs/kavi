@@ -17,12 +17,11 @@
 //! and middleware are owned once and may be local to a worker.
 //! Register table middleware with [`Router::middleware`] before building. The
 //! compiler flattens all middleware levels into one ordered chain per endpoint.
-//! `Router<S>` declares the application context required by its controllers and
-//! middleware. Registration checks provider bounds; [`Router::build_with_dependencies`]
-//! binds one application-owned `Rc<S>` across all declarations, including groups
-//! and merges. Retain that context outside routing for jobs, tasks, and resource
-//! shutdown. [`Router::build`] compiles declarations requiring no dependencies.
-//! The compiled table erases dependency types after binding.
+//! Controllers and middleware declare the services they need. When the
+//! application is built, the router binds every one of them, including groups
+//! and merges, to the worker's [`crate::services::Services`], and reports every
+//! missing service with its registration location.
+//! [`Router::build`] compiles declarations that need no services.
 //! It recognizes routes and retains their compiled registrations; it never runs
 //! controllers or middleware. [`crate::Application`] owns dispatch, metadata
 //! installation, framework rejection responses, and final response processing.
@@ -37,7 +36,7 @@
 //!
 //! [`Router::resource`] expands selected [`Resource`] actions into ordinary routes.
 //! [`ResourceRoutes`] retains per-action configuration through
-//! the same [`Route`] handles, dependency checks, and middleware contracts.
+//! the same [`Route`] handles, service checks, and middleware contracts.
 //!
 mod error;
 mod group;
@@ -50,7 +49,7 @@ mod router;
 mod table;
 mod typed_path;
 
-pub use error::{BuildError, UrlError};
+pub use error::{BuildError, MissingService, UrlError};
 pub use group::Group;
 pub use kavi_macros::TypedPath;
 pub(crate) use params::Param;

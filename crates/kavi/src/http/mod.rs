@@ -6,7 +6,7 @@
 //! [`response`] contains response types implementing [`IntoResponse`]. Streaming messages
 //! use [`Body`]. With the `cookies` feature, request cookies are read and
 //! response cookies are queued; register `middleware::CookieMiddleware` so a
-//! dependency root that provides the cookie processor emits that queue.
+//! registered cookie processor emits that queue.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
 //! With the `typed-headers` feature, `extract::TypedHeader` decodes headers
 //! using types from `typed_headers`.
@@ -15,8 +15,8 @@
 //! [`IntoResponse`] converts a value into a response so a controller can
 //! return a string, a status, or a JSON value.
 //!
-//! Extractors accept explicit service contexts and can return borrowed metadata
-//! or services. [`Request`] remains the standard HTTP request alias. Its extensions
+//! Extractors accept explicit options and can return borrowed metadata or
+//! options. [`Request`] remains the standard HTTP request alias. Its extensions
 //! store compatible metadata; worker-local values for a request belong in its
 //! [`crate::context::Context`].
 //! [`crate::Application`] captures origin metadata before middleware;

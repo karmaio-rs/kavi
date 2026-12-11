@@ -1,36 +1,112 @@
-use std::rc::Rc;
+use std::{any::type_name, panic::Location, rc::Rc};
 
 use super::{Controller, DispatchFuture, ErasedController, ErasedMiddleware, Middleware, Next};
-use crate::http::Request;
+use crate::{
+    http::Request,
+    routing::MissingService,
+    services::{Dependencies, Requirement, Services},
+};
 
-/// Registration retains the component; compilation supplies its dependency owner once.
-pub(crate) type ControllerFactory<S> = Box<dyn FnOnce(Rc<S>) -> Box<dyn ErasedController>>;
-/// Middleware uses the same deferred ownership contract as controllers.
-pub(crate) type MiddlewareFactory<S> = Box<dyn FnOnce(Rc<S>) -> Box<dyn ErasedMiddleware>>;
-
-pub(crate) fn defer_controller<T: Controller<S>, S: 'static>(handler: T) -> ControllerFactory<S> {
-    Box::new(move |dependencies| Box::new(Bound { handler, dependencies }))
+/// A registered controller or middleware, waiting for the worker's registry.
+///
+/// Its requirements are known when it is registered; binding resolves each
+/// one to a key in the registry and records any that are missing.
+pub(crate) struct Deferred<T: ?Sized> {
+    name: &'static str,
+    requirements: &'static [Requirement],
+    location: &'static Location<'static>,
+    bind: Bind<T>,
 }
 
-pub(crate) fn defer_middleware<T: Middleware<S>, S: 'static>(handler: T) -> MiddlewareFactory<S> {
-    Box::new(move |dependencies| Box::new(Bound { handler, dependencies }))
+/// Binds a handler to the registry and its requirements' keys.
+type Bind<T> = Box<dyn FnOnce(Rc<Services>, Box<[usize]>) -> Box<T>>;
+
+/// Registration retains the controller; building the router binds it to the registry.
+pub(crate) type ControllerFactory = Deferred<dyn ErasedController>;
+/// Middleware uses the same deferred binding as controllers.
+pub(crate) type MiddlewareFactory = Deferred<dyn ErasedMiddleware>;
+
+#[track_caller]
+pub(crate) fn defer_controller<C: Controller>(handler: C) -> ControllerFactory {
+    Deferred {
+        name: handler.name(),
+        requirements: C::REQUIREMENTS,
+        location: Location::caller(),
+        bind: Box::new(move |services, keys| {
+            Box::new(Bound {
+                handler,
+                services,
+                keys,
+            })
+        }),
+    }
 }
 
-struct Bound<T, S> {
+#[track_caller]
+pub(crate) fn defer_middleware<M: Middleware>(handler: M) -> MiddlewareFactory {
+    Deferred {
+        name: handler.name(),
+        requirements: M::REQUIREMENTS,
+        location: Location::caller(),
+        bind: Box::new(move |services, keys| {
+            Box::new(Bound {
+                handler,
+                services,
+                keys,
+            })
+        }),
+    }
+}
+
+impl<T: ?Sized> Deferred<T> {
+    /// Resolves every requirement to a key, or records each missing one.
+    pub(crate) fn bind(self, services: &Rc<Services>, missing: &mut Vec<MissingService>) -> Option<Box<T>> {
+        let mut keys = Vec::with_capacity(self.requirements.len());
+        let before = missing.len();
+        for (position, requirement) in self.requirements.iter().enumerate() {
+            match services.key(requirement.type_id()) {
+                Some(key) => keys.push(key),
+                // A type declared twice is reported once.
+                None if self.requirements[..position].contains(requirement) => {}
+                None => missing.push(MissingService {
+                    handler: self.name,
+                    service: requirement.type_name(),
+                    location: self.location,
+                }),
+            }
+        }
+        (missing.len() == before).then(|| (self.bind)(Rc::clone(services), keys.into_boxed_slice()))
+    }
+}
+
+struct Bound<T> {
     handler: T,
-    dependencies: Rc<S>,
+    services: Rc<Services>,
+    keys: Box<[usize]>,
 }
 
-impl<T: Controller<S>, S> ErasedController for Bound<T, S> {
+impl<T: Controller> ErasedController for Bound<T> {
     #[inline]
     fn call<'r>(&'r self, request: &'r mut Request) -> DispatchFuture<'r> {
-        Box::pin(self.handler.handle(request, &self.dependencies))
+        Box::pin(
+            self.handler
+                .handle(request, Dependencies::new(&self.services, &self.keys)),
+        )
     }
 }
 
-impl<T: Middleware<S>, S> ErasedMiddleware for Bound<T, S> {
+impl<T: Middleware> ErasedMiddleware for Bound<T> {
     #[inline]
     fn call<'r>(&'r self, request: &'r mut Request, next: Next<'r>) -> DispatchFuture<'r> {
-        Box::pin(self.handler.handle(request, next, &self.dependencies))
+        Box::pin(
+            self.handler
+                .handle(request, next, Dependencies::new(&self.services, &self.keys)),
+        )
     }
+}
+
+/// The name of a handler type, for diagnostics.
+#[inline]
+pub(crate) fn handler_name<T: ?Sized>() -> &'static str {
+    type_name::<T>()
 }

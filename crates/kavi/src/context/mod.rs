@@ -51,6 +51,7 @@ use crate::{
     Error,
     foundation::AppParts,
     http::{Method, Uri},
+    services::ScopedCell,
 };
 
 use memo::{Memo, MemoCell, MemoKey};
@@ -68,6 +69,8 @@ pub struct Context {
     request: Option<RequestInfo>,
     slots: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
     memos: RefCell<HashMap<MemoKey, MemoCell>>,
+    /// Scoped services built for this unit of work, by binding.
+    scoped: RefCell<HashMap<usize, ScopedCell>>,
     values: RefCell<Values>,
 }
 
@@ -128,8 +131,14 @@ impl Context {
             request,
             slots: RefCell::default(),
             memos: RefCell::default(),
+            scoped: RefCell::default(),
             values: RefCell::default(),
         })
+    }
+
+    /// Returns the cell holding this unit of work's instance of a scoped binding.
+    pub(crate) fn scoped(&self, binding: usize) -> ScopedCell {
+        Rc::clone(self.scoped.borrow_mut().entry(binding).or_default())
     }
 
     /// Returns the worker's application parts this unit of work runs against.

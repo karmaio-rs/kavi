@@ -1,4 +1,4 @@
-use std::panic::Location;
+use std::{fmt, panic::Location};
 
 use crate::http::{Method, Uri, uri};
 
@@ -66,6 +66,47 @@ pub enum BuildError {
         first: &'static Location<'static>,
         second: &'static Location<'static>,
     },
+    /// Controllers or middleware declare services that aren't registered.
+    #[error("{}", MissingList(.0))]
+    MissingServices(Vec<MissingService>),
+}
+
+/// A service that a controller or middleware declares, but nothing registers.
+#[derive(Clone, Debug)]
+pub struct MissingService {
+    /// The controller or middleware.
+    pub handler: &'static str,
+    /// The missing service type.
+    pub service: &'static str,
+    /// Where the controller or middleware was registered.
+    pub location: &'static Location<'static>,
+}
+
+impl fmt::Display for MissingService {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "`{}` is not registered; `{}` ({}) needs it",
+            self.service, self.handler, self.location
+        )
+    }
+}
+
+struct MissingList<'a>(&'a [MissingService]);
+
+impl fmt::Display for MissingList<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            [only] => write!(formatter, "{only}"),
+            missing => {
+                write!(formatter, "{} services are not registered:", missing.len())?;
+                for entry in missing {
+                    write!(formatter, "\n  - {entry}")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A route value, binding, prefix, origin, or generated URI is invalid.

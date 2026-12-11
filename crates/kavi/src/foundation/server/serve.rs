@@ -27,7 +27,7 @@ pub type ConnectionResult = Result<(), ConnectionError>;
 ///
 /// Created by [`Http1Server::serve`]. Defaults to 1024 active connections and a
 /// 30-second grace period. The application owns runtime creation, listener
-/// binding, stop policy, and dependency cleanup. No `Send` or `Sync` is required.
+/// binding, stop policy, and service shutdown. No `Send` or `Sync` is required.
 ///
 /// Linux uses Karmaio's io_uring multishot accept stream (Linux 6.12+). Other
 /// platforms retain a single submitted accept until completion. At capacity,

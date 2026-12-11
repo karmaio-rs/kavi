@@ -1,4 +1,4 @@
-use std::{any::Any, error::Error as StdError, fmt, rc::Rc};
+use std::{any::Any, error::Error as StdError, fmt, sync::Arc};
 
 use http::StatusCode;
 
@@ -11,8 +11,8 @@ use super::Error;
 /// A controller or middleware returning `Err(Error)` reaches this handler, as do
 /// routing failures (`404`, `405`), rejected request metadata, and caught panics.
 /// The application first applies the statuses registered with
-/// [`crate::ApplicationBuilder::error_status`] and
-/// [`crate::ApplicationBuilder::map_error_status`], then asks
+/// [`crate::foundation::Configuration::error_status`] and
+/// [`crate::foundation::Configuration::map_error_status`], then asks
 /// [`Self::should_report`], reports the failure when it agrees, and renders it.
 /// Middleware outside the failing handler receive the rendered response, so they
 /// can decorate it like any other.
@@ -87,7 +87,7 @@ impl ErrorHandler for DefaultErrorHandler {}
 
 /// Gives an application error type its HTTP status.
 ///
-/// Register the type with [`crate::ApplicationBuilder::error_status`]. Any
+/// Register the type with [`crate::foundation::Configuration::error_status`]. Any
 /// failure whose source chain contains this type then responds with the
 /// returned status, unless the failure's status was chosen explicitly.
 /// Unregistered types respond with `500 Internal Server Error`.
@@ -170,11 +170,13 @@ impl fmt::Display for PanicError {
 impl StdError for PanicError {}
 
 /// Finds the registered status of one error in a failure's source chain.
-type StatusMapping = Box<dyn Fn(&(dyn StdError + 'static)) -> Option<StatusCode>>;
+type StatusMapping = Box<dyn Fn(&(dyn StdError + 'static)) -> Option<StatusCode> + Send + Sync>;
 
 /// The application's failure policy: registered statuses and its error handler.
+///
+/// It is configured once and shared by every worker.
 pub(crate) struct Errors {
-    handler: Rc<dyn ErrorHandler>,
+    handler: Arc<dyn ErrorHandler + Send + Sync>,
     /// Later registrations take precedence.
     statuses: Vec<StatusMapping>,
 }
@@ -182,14 +184,14 @@ pub(crate) struct Errors {
 impl Default for Errors {
     fn default() -> Self {
         Self {
-            handler: Rc::new(DefaultErrorHandler),
+            handler: Arc::new(DefaultErrorHandler),
             statuses: Vec::new(),
         }
     }
 }
 
 impl Errors {
-    pub(crate) fn set_handler(&mut self, handler: Rc<dyn ErrorHandler>) {
+    pub(crate) fn set_handler(&mut self, handler: Arc<dyn ErrorHandler + Send + Sync>) {
         self.handler = handler;
     }
 

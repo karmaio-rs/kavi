@@ -1,4 +1,4 @@
-//! Typed routes, application dependencies, and handler adapters for Kavi.
+//! Typed routes, service factories, configuration sections, and handler adapters for Kavi.
 
 #![forbid(unsafe_code)]
 
@@ -6,58 +6,118 @@ use proc_macro::TokenStream;
 use syn::{DeriveInput, ItemFn, parse_macro_input};
 
 mod attributes;
-mod dependencies;
 mod generics;
 mod handler;
 mod http_status;
+mod provider;
 mod return_type;
 mod section;
+mod service;
 mod typed_path;
 
-/// Exposes a struct's fields as borrowed application dependencies by exact type.
+/// Implements `kavi::Provider`, registering each field as an instance.
 ///
-/// Use `#[dependency(skip)]` on fields that should not be injectable. Exposed
-/// types must be distinct; use newtypes to distinguish service roles. No field
-/// is cloned and no `Send` or `Sync` bounds are added. Type aliases that resolve
-/// to the same type, or generic fields whose types can overlap, are rejected by
-/// Rust's overlapping implementation checks. Existing generic bounds are preserved.
-/// `#[dependencies(crate = "framework_alias")]` supports a renamed Kavi crate.
-/// Add `#[dependencies(root)]` to also implement `Provide<Self>` for borrowing
-/// the entire context; the default exposes fields only. Options can be combined.
-/// A whole-root projection participates in the same coherence checks as fields.
-///
-/// Field projection is shallow and exact: an `Rc<Client>` field provides
-/// `&Rc<Client>`, and an `Option<Client>` field provides `&Option<Client>`.
-/// Implement `Provide<T>` manually for nested fields or trait-object views;
-/// mark any derived field with a conflicting projection as skipped. Projections
-/// do not initialize services, perform conversions, or load configuration.
-#[proc_macro_derive(Dependencies, attributes(dependencies, dependency))]
-pub fn derive_dependencies(input: TokenStream) -> TokenStream {
-    dependencies::expand(parse_macro_input!(input as DeriveInput))
+/// Every field is cloned into the application's services when they are
+/// registered, so field types must be `Clone + Send + Sync + 'static`, and are
+/// then injected as `&T`. Skip a field with `#[provider(skip)]`. Fields may be
+/// conditionally compiled. `#[provider(crate = "framework_alias")]` supports a
+/// renamed Kavi crate. Implement `kavi::Provider` by hand to register
+/// factories, routes, or boot work.
+#[proc_macro_derive(Provider, attributes(provider))]
+pub fn derive_provider(input: TokenStream) -> TokenStream {
+    provider::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-/// Generates an automatically bound controller from a free async function.
+/// Declares a service built once per worker, eagerly at startup.
+///
+/// The function's parameters are its dependencies: `&T` borrows a registered
+/// service for the call, and `#[dependency(clone)] value: T` clones one. It may
+/// be async, and returns the service or a `Result` holding it whose error
+/// converts into `kavi::Error`. The function's name becomes a factory to
+/// register: `services.add(stripe())`. The factory's `call` method invokes the
+/// original function directly with explicit arguments.
+///
+/// Options: `lazy` builds on first use instead of at startup; `shutdown` calls
+/// the service's `kavi::services::Shutdown` implementation when its worker
+/// shuts down; `as = dyn Trait`, repeatable, also registers the service as that
+/// contract; `crate = "framework_alias"` supports a renamed Kavi crate.
+///
+/// A singleton may depend on config sections, instances, shared services, and
+/// other singletons. The application checks this, along with missing
+/// dependencies and cycles, before anything is built.
+#[proc_macro_attribute]
+pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
+    service::expand(
+        args.into(),
+        parse_macro_input!(input as ItemFn),
+        service::Lifetime::Singleton,
+    )
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Declares a service built once per unit of work, such as a request, on first use.
+///
+/// Parameters, return values, and the generated factory follow
+/// [`macro@singleton`]. A scoped factory may also take `&Request`, which is
+/// the current request; resolving such a service outside a request fails.
+/// Options: `as = dyn Trait` and `crate = "framework_alias"`. A scoped service
+/// may depend on every other kind of service.
+#[proc_macro_attribute]
+pub fn scoped(args: TokenStream, input: TokenStream) -> TokenStream {
+    service::expand(
+        args.into(),
+        parse_macro_input!(input as ItemFn),
+        service::Lifetime::Scoped,
+    )
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Declares a service built once per process, before the workers start, and shared by all of them.
+///
+/// The service must be `Send + Sync`. Parameters, return values, and the
+/// generated factory follow [`macro@singleton`]. Options: `shutdown`,
+/// `as = dyn Trait`, and `crate = "framework_alias"`. A shared service may
+/// depend only on config sections, instances, and other shared services.
+#[proc_macro_attribute]
+pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
+    service::expand(
+        args.into(),
+        parse_macro_input!(input as ItemFn),
+        service::Lifetime::Shared,
+    )
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Generates a controller from a free async function, resolving its services for each call.
 ///
 /// The first parameter is a mutable Request reference; subsequent parameters are
-/// shared references to application dependencies, or owned dependencies annotated
-/// with `#[dependency(clone)]`. Each owned binding requires `Clone` and clones the
-/// provided value once per invocation. Mutable dependency references and cloning
-/// borrowed parameters are rejected. The function must return a response or a
-/// value implementing `IntoResponse`, including `Result<T, E>` when both branches
+/// shared references to registered services, or owned services annotated with
+/// `#[dependency(clone)]`, such as `Rc<T>` for a singleton or `Arc<T>` for a
+/// shared service. Each owned binding requires `Clone` and clones the resolved
+/// value once per invocation. Mutable service references and cloning borrowed
+/// parameters are rejected. The function must return a response or a value
+/// implementing `IntoResponse`, including `Result<T, E>` when both branches
 /// implement it. A returned `kavi::Error` reaches the application's error
-/// handler, so `?` works on any standard error. The
-/// original name becomes a zero-argument factory returning a zero-sized controller:
-/// register it with `router.get(path, show())`. The returned controller's `call`
-/// method accepts the original arguments for direct invocation as
+/// handler, so `?` works on any standard error. The original name becomes a
+/// zero-argument factory returning a zero-sized controller: register it with
+/// `router.get(path, show())`. The returned controller's `call` method accepts
+/// the original arguments for direct invocation as
 /// `show().call(request, &service).await`, returning `Result<Response, Error>`
 /// without involving an error handler. Calling the factory does not execute
-/// the handler or allocate. Application dependencies are checked at registration
-/// and never stored in the request.
-/// Direct `call` invocations receive dependencies from the caller and do not
-/// project or clone them. The adapter's generated type name is an implementation
-/// detail; use the factory rather than naming or constructing that type.
+/// the handler or allocate.
+///
+/// The service parameters become the controller's `REQUIREMENTS`, which the
+/// application checks against the registered services when it is built, with
+/// the route's source location. A failing lazy or scoped factory reaches the
+/// error handler. Services are never stored in the request. Direct `call`
+/// invocations receive services from the caller. The adapter's generated type
+/// name is an implementation detail; use the factory rather than naming or
+/// constructing that type.
 ///
 /// A returned response may be any value that converts into one, such as a
 /// `String`, a `StatusCode`, or a `response::JsonResponse` value. A returned
@@ -74,15 +134,15 @@ pub fn derive_dependencies(input: TokenStream) -> TokenStream {
 /// Generic parameters cannot be conditionally removed; conditionally compile the
 /// entire function instead.
 ///
-/// Dependency parameters support `cfg` and `cfg_attr`; the Request parameter must
-/// always be present. Disabled dependencies are omitted from both binding and `call`.
-/// Their provider and clone bounds are also omitted. The clone directive itself
-/// must be unconditional; conditional directives inside `cfg_attr` are rejected.
-/// Dependency types must be concrete. `impl Trait`, inferred types, and inferred
-/// lifetimes within dependency types are rejected; nested references require
+/// Service parameters support `cfg` and `cfg_attr`; the Request parameter must
+/// always be present. Disabled services are omitted from both resolution and `call`.
+/// The clone directive itself must be unconditional; conditional directives
+/// inside `cfg_attr` are rejected.
+/// Service types must be concrete. `impl Trait`, inferred types, and inferred
+/// lifetimes within service types are rejected; nested references require
 /// explicit lifetimes, except where Rust permits higher-ranked function elision.
-/// A dependency's outer shared reference may use a named call-borrow lifetime;
-/// the provided target type cannot contain that free lifetime.
+/// A service's outer shared reference may use a named call-borrow lifetime;
+/// the service type cannot contain that free lifetime.
 /// Documentation and deprecation attributes, including through `cfg_attr`, apply
 /// to the public factory and `call` method. Lint levels also apply to those public
 /// functions; `expect` and other behavior attributes remain on the original
@@ -101,14 +161,14 @@ pub fn controller(args: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Generates automatically bound middleware from a free async function.
+/// Generates middleware from a free async function, resolving its services for each call.
 ///
 /// Parameters begin with a mutable Request reference and a consuming Next,
-/// followed by shared references or explicitly cloned owned application dependencies.
-/// The return contract, generic support, generated factory, and `call` method match
-/// [`controller`]. Register the returned
-/// middleware with `router.middleware(authenticate())`. Dependencies may remain
-/// borrowed across downstream execution. Dependency parameters may be conditionally compiled;
+/// followed by shared references or explicitly cloned owned services.
+/// The return contract, requirement checks, generic support, generated factory,
+/// and `call` method match [`controller`]. Register the returned
+/// middleware with `router.middleware(authenticate())`. Services may remain
+/// borrowed across downstream execution. Service parameters may be conditionally compiled;
 /// Request and Next must always be present. `#[middleware(crate = "framework_alias")]`
 /// supports a renamed Kavi crate.
 #[proc_macro_attribute]
@@ -133,8 +193,8 @@ pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Field constraints use `#[typed_path(constraint = r"[0-9]+")]`; invalid regexes
 /// also produce compilation errors. Literal Unicode and escaped braces are encoded
 /// during expansion; captured values are encoded when formatted.
-/// The generated head extractor ignores its supplied context and works with both
-/// unit-context and service-aware extraction calls. Captures remain owned values.
+/// The generated head extractor ignores its supplied options and works with any
+/// extraction call. Captures remain owned values.
 #[proc_macro_derive(TypedPath, attributes(typed_path))]
 pub fn derive_typed_path(input: TokenStream) -> TokenStream {
     typed_path::expand(parse_macro_input!(input as DeriveInput))
@@ -150,7 +210,7 @@ pub fn derive_typed_path(input: TokenStream) -> TokenStream {
 /// checked to be from 100 to 999 during expansion, or any expression producing
 /// a `StatusCode`, such as `StatusCode::CONFLICT`.
 ///
-/// Register the type with `ApplicationBuilder::error_status` so failures it
+/// Register the type with `Configuration::error_status` so failures it
 /// causes respond with its status. Variants may be conditionally compiled.
 /// `#[http_status(crate = "framework_alias")]` supports a renamed Kavi crate.
 #[proc_macro_derive(HttpStatus, attributes(status, http_status))]

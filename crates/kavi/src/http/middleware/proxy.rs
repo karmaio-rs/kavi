@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use crate::{
     dispatch::{Middleware, Next},
     http::{MetadataError, Request, Response, apply_forwarded},
+    services::Dependencies,
 };
 
 /// Applies RFC 7239 Forwarded metadata through an explicitly trusted proxy chain.
@@ -42,9 +43,14 @@ impl<F: Fn(IpAddr) -> bool> TrustedProxies<F> {
     }
 }
 
-impl<F: Fn(IpAddr) -> bool + 'static, S> Middleware<S> for TrustedProxies<F> {
+impl<F: Fn(IpAddr) -> bool + 'static> Middleware for TrustedProxies<F> {
     #[inline]
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
+    async fn handle(
+        &self,
+        request: &mut Request,
+        next: Next<'_>,
+        _: Dependencies<'_>,
+    ) -> Result<Response, crate::Error> {
         self.apply(request)?;
         Ok(next.run(request).await)
     }

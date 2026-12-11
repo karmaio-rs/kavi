@@ -10,6 +10,7 @@ use crate::{
             ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, ORIGIN, VARY,
         },
     },
+    services::Dependencies,
 };
 
 type OriginPredicate = dyn Fn(&str, &Request) -> bool;
@@ -272,8 +273,13 @@ impl CorsBuilder {
     }
 }
 
-impl<S> Middleware<S> for Cors {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
+impl Middleware for Cors {
+    async fn handle(
+        &self,
+        request: &mut Request,
+        next: Next<'_>,
+        _: Dependencies<'_>,
+    ) -> Result<Response, crate::Error> {
         let options = request.method() == Method::OPTIONS;
         let parsed = parse_request(request);
         // Initial metadata rejection outranks a preflight decision or parse error.

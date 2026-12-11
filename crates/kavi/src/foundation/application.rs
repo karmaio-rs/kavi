@@ -4,33 +4,36 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     rc::Rc,
+    sync::Arc,
     task::Poll,
 };
 
 use crate::{
-    Error, ErrorHandler, HttpStatus, PanicError,
+    Error, PanicError,
     context::{self, Context, RequestInfo},
-    dispatch::{
-        DispatchFuture, ErasedController, ErasedMiddleware, Middleware, MiddlewareFactory, Next, Terminal,
-        defer_middleware,
-    },
+    dispatch::{DispatchFuture, ErasedController, ErasedMiddleware, Next, Terminal},
     http::{
         Body, HeaderValue, MetadataError, Method, Request, RequestExt, RequestMetadata, Response, RoutingInfo,
         StatusCode,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
     },
-    routing::{BuildError, RecognitionError, Router, RoutingTable},
+    routing::{RecognitionError, RoutingTable},
+    services::Services,
 };
 
-use super::Errors;
+use super::{Configuration, Errors};
 
 /// An assembled, worker-local application with no listener or runtime ownership.
+///
+/// Configure one with [`Self::configure`]: the configuration is prepared once
+/// per process into a [`super::Blueprint`], and each worker builds its own
+/// application from that blueprint.
 ///
 /// The application owns each request and lends mutable references through the
 /// middleware and controller chain. Every completed call returns an owned
 /// response. Returned [`Error`] values, framework rejections, and contained
-/// panics all reach one [`ErrorHandler`], which reports and renders them before
+/// panics all reach one [`crate::ErrorHandler`], which reports and renders them before
 /// the response returns through middleware. Original HEAD finalization occurs
 /// after all middleware returns.
 /// Calls can overlap on a worker. The application never spawns tasks.
@@ -47,18 +50,8 @@ pub struct Application {
 /// The parts of a worker's application that every context can reach.
 pub(crate) struct AppParts {
     pub(crate) routes: RoutingTable,
-    pub(crate) errors: Errors,
-}
-
-/// Binds routes and application middleware to the same typed dependency owner.
-///
-/// Initialize dependencies on their Karmaio worker and retain an application-owned
-/// Rc for explicit resource shutdown after serving work settles.
-#[must_use]
-pub struct ApplicationBuilder<S = ()> {
-    router: Router<S>,
-    middleware: Vec<MiddlewareFactory<S>>,
-    errors: Errors,
+    pub(crate) errors: Arc<Errors>,
+    pub(crate) services: Rc<Services>,
 }
 
 /// Representation hints retained for encoding a payload-free HEAD response.
@@ -69,18 +62,43 @@ pub(super) struct HeadRepresentation {
 }
 
 impl Application {
-    /// Begins assembly around typed route declarations.
-    pub fn builder<S: 'static>(router: Router<S>) -> ApplicationBuilder<S> {
-        ApplicationBuilder {
-            router,
-            middleware: Vec::new(),
-            errors: Errors::default(),
+    /// Begins configuring an application.
+    ///
+    /// Add providers, config sections, services, middleware, and routes, then
+    /// call [`Configuration::prepare`] once per process and
+    /// [`super::Blueprint::build`] on each worker.
+    #[inline]
+    pub fn configure() -> Configuration {
+        Configuration::new()
+    }
+
+    pub(crate) fn new(parts: AppParts, middleware: Vec<Box<dyn ErasedMiddleware>>) -> Self {
+        Self {
+            chain: (0..middleware.len()).collect(),
+            parts: Rc::new(parts),
+            middleware,
         }
     }
 
     /// Returns the compiled route catalog and URL generator.
     pub fn routes(&self) -> &RoutingTable {
         &self.parts.routes
+    }
+
+    /// Returns this worker's services.
+    #[inline]
+    pub fn services(&self) -> &Services {
+        &self.parts.services
+    }
+
+    /// Shuts down this worker's services that registered a shutdown, newest first.
+    ///
+    /// Call it after serving has stopped and in-flight work has settled, then
+    /// shut the process's shared services down with
+    /// [`super::Blueprint::shutdown`]. Shutdowns run inside a context of their
+    /// own. Calling this again does nothing.
+    pub async fn shutdown(&self) {
+        self.scope(self.parts.services.shutdown()).await;
     }
 
     /// Runs work that isn't a request inside a context of its own.
@@ -97,11 +115,11 @@ impl Application {
     /// Owns one request through dispatch and finalizes its returned response.
     ///
     /// Application middleware also surrounds metadata-validation failures. Such
-    /// failures are rendered by the [`ErrorHandler`] instead of entering routing.
+    /// failures are rendered by the [`crate::ErrorHandler`] instead of entering routing.
     /// Middleware may inspect and modify that response normally.
     ///
     /// A panic from any middleware or controller is contained here. It is
-    /// reported and rendered by the [`ErrorHandler`] as a 500 with a
+    /// reported and rendered by the [`crate::ErrorHandler`] as a 500 with a
     /// [`PanicError`] source, so a single request cannot take the worker task
     /// down. A panic in the serving connection, before or after this call, is
     /// outside this boundary. Late response-body failures belong to the serving
@@ -110,7 +128,7 @@ impl Application {
     /// The panic unwinds every frame between the defect and this boundary, so
     /// middleware that was awaiting downstream does not resume and cannot
     /// decorate the rendered response. Brand the 500 in
-    /// [`ErrorHandler::render`] instead.
+    /// [`crate::ErrorHandler::render`] instead.
     ///
     /// The request's [`Context`] is installed around every poll of dispatch.
     /// When the response body streams, the context stays installed around each
@@ -228,75 +246,4 @@ fn capture_metadata(request: &mut Request) -> Result<(), MetadataError> {
         request.extensions_mut().insert(metadata);
     }
     Ok(())
-}
-
-impl ApplicationBuilder<()> {
-    /// Builds an application without application dependencies.
-    ///
-    /// # Errors
-    /// Returns invalid or conflicting route declarations before exposing the application.
-    pub fn build(self) -> Result<Application, BuildError> {
-        self.build_with_dependencies(Rc::new(()))
-    }
-}
-
-impl<S: 'static> ApplicationBuilder<S> {
-    /// Appends middleware in execution order, before route selection.
-    pub fn middleware(mut self, middleware: impl Middleware<S>) -> Self {
-        self.middleware.push(defer_middleware(middleware));
-        self
-    }
-
-    /// Replaces the handler that reports and renders failures.
-    ///
-    /// It receives returned [`Error`] values, framework rejections such as
-    /// `404` and `405`, and caught panics. The default handler reports nothing
-    /// and renders the standard JSON body.
-    pub fn error_handler(mut self, handler: impl ErrorHandler + 'static) -> Self {
-        self.errors.set_handler(Rc::new(handler));
-        self
-    }
-
-    /// Gives failures caused by `E` the status `E` reports through [`HttpStatus`].
-    ///
-    /// The application searches each failure's source chain, so a wrapped `E`
-    /// also matches. A status chosen explicitly when the [`Error`] was built is
-    /// never replaced. Later registrations take precedence over earlier ones and
-    /// over the framework's own statuses.
-    pub fn error_status<E: HttpStatus>(mut self) -> Self {
-        self.errors.register::<E>();
-        self
-    }
-
-    /// Gives failures caused by `E` a fixed status.
-    ///
-    /// Use this for error types from other crates, which cannot implement
-    /// [`HttpStatus`] here, such as a database driver's error that should
-    /// respond with `503 Service Unavailable`. Matching and precedence follow
-    /// [`Self::error_status`].
-    pub fn map_error_status<E: std::error::Error + 'static>(mut self, status: StatusCode) -> Self {
-        self.errors.map::<E>(status);
-        self
-    }
-
-    /// Compiles routes and binds every handler to the same application dependency root.
-    ///
-    /// # Errors
-    /// Returns invalid or conflicting route declarations. No services are initialized.
-    pub fn build_with_dependencies(self, dependencies: Rc<S>) -> Result<Application, BuildError> {
-        let router = self.router.build_with_dependencies(dependencies.clone())?;
-        let middleware: Vec<_> = self
-            .middleware
-            .into_iter()
-            .map(|factory| factory(dependencies.clone()))
-            .collect();
-        Ok(Application {
-            chain: (0..middleware.len()).collect(),
-            parts: Rc::new(AppParts {
-                routes: router,
-                errors: self.errors,
-            }),
-            middleware,
-        })
-    }
 }

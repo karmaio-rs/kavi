@@ -1,8 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, BoundLifetimes, FnArg, GenericParam, ItemFn, Lifetime, ParenthesizedGenericArguments, TraitBound, Type,
-    TypeBareFn, TypeImplTrait, TypeInfer, TypeReference, parse_quote,
+    Attribute, BoundLifetimes, FnArg, GenericParam, ItemFn, Lifetime, ParenthesizedGenericArguments, PatType,
+    TraitBound, Type, TypeBareFn, TypeImplTrait, TypeInfer, TypeReference, parse_quote,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -121,9 +121,9 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
         .bytes()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let state = names.fresh(&format!("__KaviDependenciesF{encoded_name}"));
     let request = names.fresh(&format!("__kavi_f{encoded_name}_request"));
     let dependencies = names.fresh(&format!("__kavi_f{encoded_name}_dependencies"));
+    let injector = names.fresh(&format!("__kavi_f{encoded_name}_injector"));
     let next = names.fresh(&format!("__kavi_f{encoded_name}_next"));
     let invoke_name = names.fresh(&format!("__kavi_f{encoded_name}_call"));
     let adapter = names.fresh(&format!("__KaviHandlerF{encoded_name}"));
@@ -135,6 +135,8 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
     let parameter_names: Vec<String> = type_parameters.iter().map(|parameter| parameter.to_string()).collect();
     let response_type = return_type::bound(&signature.output, &parameter_names);
     let mut requirements = Vec::new();
+    let mut clone_bounds = Vec::new();
+    let mut resolutions = Vec::new();
     let mut arguments = Vec::new();
     for (index, argument) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(argument) = argument else {
@@ -147,42 +149,18 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             continue;
         }
         let clone = clone_dependency(&argument.attrs)?;
-        let ty = match ungroup_type(&argument.ty) {
-            Type::Reference(reference) => {
-                if reference.mutability.is_some() {
-                    return Err(syn::Error::new_spanned(
-                        reference,
-                        "application dependencies cannot be mutable references",
-                    ));
-                }
-                if clone {
-                    return Err(syn::Error::new_spanned(
-                        argument,
-                        "`dependency(clone)` requires an owned parameter; borrow with &T without this directive",
-                    ));
-                }
-                reference.elem.as_ref()
-            }
-            _ if clone => argument.ty.as_ref(),
-            ty => {
-                return Err(syn::Error::new_spanned(
-                    ty,
-                    "owned application dependencies require `#[dependency(clone)]`; otherwise borrow as &T",
-                ));
-            }
-        };
-        let mut validation = DependencyType::default();
-        validation.visit_type(ty);
-        if let Some(error) = validation.error {
-            return Err(error);
-        }
-        requirements.push(quote_spanned!(ty.span()=> #state: #path::dispatch::Provide<#ty>));
-        let provided = quote_spanned!(ty.span()=> <#state as #path::dispatch::Provide<#ty>>::provide(#dependencies));
+        let ty = dependency_type(argument, clone)?;
+        let position = requirements.len();
+        let resolved = names.fresh(&format!("__kavi_f{encoded_name}_service_{position}"));
+        requirements.push(quote_spanned!(ty.span()=> #path::services::Requirement::of::<#ty>()));
+        resolutions.push(quote_spanned!(ty.span()=>
+            let #resolved = #injector.get::<#ty>(#position).await?;
+        ));
         if clone {
-            requirements.push(quote_spanned!(ty.span()=> #ty: ::core::clone::Clone));
-            arguments.push(quote_spanned!(ty.span()=> ::core::clone::Clone::clone(#provided)));
+            clone_bounds.push(quote_spanned!(ty.span()=> #ty: ::core::clone::Clone));
+            arguments.push(quote_spanned!(ty.span()=> ::core::clone::Clone::clone(&*#resolved)));
         } else {
-            arguments.push(provided);
+            arguments.push(quote_spanned!(ty.span()=> &*#resolved));
         }
     }
 
@@ -244,18 +222,14 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
     let turbofish = (!forwarded.is_empty()).then(|| quote!(::<#(#forwarded),*>));
     let (_impl_generics, type_generics, where_clause) = retained.split_for_impl();
     let mut bound_generics = retained.clone();
-    bound_generics.params.push(parse_quote!(#state));
     for parameter in &type_parameters {
         bound_generics
             .make_where_clause()
             .predicates
             .push(parse_quote!(#parameter: 'static));
     }
-    for requirement in requirements {
-        bound_generics
-            .make_where_clause()
-            .predicates
-            .push(syn::parse2(requirement)?);
+    for bound in clone_bounds {
+        bound_generics.make_where_clause().predicates.push(syn::parse2(bound)?);
     }
     if let Some(ty) = &response_type {
         bound_generics
@@ -266,7 +240,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
     let (bound_impl_generics, _, bound_where_clause) = bound_generics.split_for_impl();
 
     // The direct-call method performs the same conversion, so it needs the
-    // same bounds even though it does not need the dependency provider.
+    // same response bound even though it resolves no services.
     let mut call_generics = retained.clone();
     if let Some(ty) = &response_type {
         call_generics
@@ -310,23 +284,66 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
 
         #(#configuration)*
         #[automatically_derived]
-        impl #bound_impl_generics #path::dispatch::#handler_trait<#state> for #adapter #type_generics
+        impl #bound_impl_generics #path::dispatch::#handler_trait for #adapter #type_generics
             #bound_where_clause
         {
+            const REQUIREMENTS: &'static [#path::services::Requirement] = &[#(#requirements),*];
+
             #[inline]
+            fn name(&self) -> &'static str {
+                ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name))
+            }
+
             async fn handle(
                 &self,
                 #request: &mut #path::http::Request,
                 #continuation
-                #dependencies: &#state,
+                #dependencies: #path::services::Dependencies<'_>,
             ) -> #output_type {
+                let #injector = #dependencies.injector(#request);
+                #(#resolutions)*
                 #conversion(self.#invoke_name(#request, #call_continuation #(#arguments),*).await)
             }
         }
     })
 }
 
-fn ungroup_type(ty: &Type) -> &Type {
+/// Returns the service type a parameter resolves: `T` for `&T`, or the owned
+/// type for a `#[dependency(clone)]` parameter.
+pub(super) fn dependency_type(argument: &PatType, clone: bool) -> syn::Result<&Type> {
+    let ty = match ungroup_type(&argument.ty) {
+        Type::Reference(reference) => {
+            if reference.mutability.is_some() {
+                return Err(syn::Error::new_spanned(
+                    reference,
+                    "services cannot be mutable references",
+                ));
+            }
+            if clone {
+                return Err(syn::Error::new_spanned(
+                    argument,
+                    "`dependency(clone)` requires an owned parameter; borrow with &T without this directive",
+                ));
+            }
+            reference.elem.as_ref()
+        }
+        _ if clone => argument.ty.as_ref(),
+        ty => {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "owned services require `#[dependency(clone)]`; otherwise borrow as &T",
+            ));
+        }
+    };
+    let mut validation = DependencyType::default();
+    validation.visit_type(ty);
+    match validation.error {
+        Some(error) => Err(error),
+        None => Ok(ty),
+    }
+}
+
+pub(super) fn ungroup_type(ty: &Type) -> &Type {
     match ty {
         Type::Group(group) => ungroup_type(&group.elem),
         Type::Paren(paren) => ungroup_type(&paren.elem),
@@ -335,7 +352,7 @@ fn ungroup_type(ty: &Type) -> &Type {
 }
 
 /// Clone mode must be unconditional even when the parameter itself is conditional.
-fn clone_dependency(attrs: &[Attribute]) -> syn::Result<bool> {
+pub(super) fn clone_dependency(attrs: &[Attribute]) -> syn::Result<bool> {
     let mut conditional = attrs.to_vec();
     let directives = attributes::take_matching(&mut conditional, &["dependency"])?;
     let mut clone = false;
@@ -369,10 +386,10 @@ fn clone_dependency(attrs: &[Attribute]) -> syn::Result<bool> {
     Ok(clone)
 }
 
-/// Checks types before they are copied into provider bounds outside the function.
+/// Checks service types before they are copied into requirement lists outside the function.
 #[derive(Default)]
-struct DependencyType {
-    error: Option<syn::Error>,
+pub(super) struct DependencyType {
+    pub(super) error: Option<syn::Error>,
     lifetimes: Vec<String>,
     elision: usize,
 }
@@ -403,20 +420,23 @@ impl<'a> Visit<'a> for DependencyType {
     fn visit_type_impl_trait(&mut self, ty: &'a TypeImplTrait) {
         self.reject(
             ty,
-            "application dependencies require a concrete type; use a named type or dyn Trait instead of impl Trait",
+            "services require a concrete type; use a named type or dyn Trait instead of impl Trait",
         );
     }
 
     fn visit_type_infer(&mut self, ty: &'a TypeInfer) {
         self.reject(
             ty,
-            "application dependency types cannot contain inferred types; specify a concrete type",
+            "service types cannot contain inferred types; specify a concrete type",
         );
     }
 
     fn visit_lifetime(&mut self, lifetime: &'a Lifetime) {
         if lifetime.ident != "static" && !self.lifetimes.iter().any(|name| lifetime.ident == name) {
-            self.reject(lifetime, "application dependency types cannot contain inferred or unbound lifetimes; use 'static or a higher-ranked bound");
+            self.reject(
+                lifetime,
+                "service types cannot contain inferred or unbound lifetimes; use 'static or a higher-ranked bound",
+            );
         }
     }
 
@@ -424,7 +444,7 @@ impl<'a> Visit<'a> for DependencyType {
         if ty.lifetime.is_none() && self.elision == 0 {
             self.reject(
                 ty,
-                "references inside application dependency types require an explicit 'static or higher-ranked lifetime",
+                "references inside service types require an explicit 'static or higher-ranked lifetime",
             );
         }
         visit::visit_type_reference(self, ty);

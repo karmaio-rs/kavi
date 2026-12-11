@@ -1,0 +1,282 @@
+use std::{error::Error as StdError, panic::Location, sync::Arc};
+
+use http::StatusCode;
+
+use crate::{
+    Error, ErrorHandler, HttpStatus,
+    config::{Config, Environment, Sections},
+    dispatch::{Middleware, MiddlewareFactory, defer_middleware},
+    routing::Router,
+    services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
+};
+
+use super::{Blueprint, Errors, blueprint::Hooks};
+
+/// An application's configuration, prepared once per process.
+///
+/// Created by [`super::Application::configure`]. Hooks run in a fixed order:
+/// providers first, in the order they were added, then the application's own.
+/// [`Self::prepare`] loads config, registers and checks services, and builds
+/// the shared services; each worker then builds its application from the
+/// returned [`Blueprint`].
+///
+/// ```rust
+/// use kavi::{Application, Error, controller};
+/// use kavi::http::Request;
+///
+/// pub struct Greeting(&'static str);
+///
+/// #[controller]
+/// async fn home(_request: &mut Request, greeting: &Greeting) -> String {
+///     greeting.0.to_owned()
+/// }
+///
+/// # async fn run() -> Result<(), Error> {
+/// let blueprint = Application::configure()
+///     .with_services(|services| {
+///         services.instance(Greeting("Hello"));
+///     })
+///     .with_routes(|router| {
+///         router.get("/", home());
+///     })
+///     .prepare()
+///     .await?;
+///
+/// // On each worker:
+/// let application = blueprint.build().await?;
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub struct Configuration {
+    providers: Vec<Box<dyn ErasedProvider>>,
+    sections: Vec<SectionsHook>,
+    services: Vec<RegisterHook>,
+    swaps: Vec<RegisterHook>,
+    hooks: Hooks,
+    errors: Errors,
+    environment: Option<Environment>,
+}
+
+/// Declares config sections, once per process.
+type SectionsHook = Box<dyn FnOnce(&mut Sections) + Send>;
+/// Registers services, once per process.
+type RegisterHook = Box<dyn FnOnce(&mut Registrar<'_>) + Send>;
+
+/// The application middleware of one worker, which runs before routing.
+///
+/// Register middleware here that must see every request before a route is
+/// selected, such as path normalization, method overrides, or trusted proxies.
+/// Middleware that should only wrap routes belongs on the router.
+#[derive(Default)]
+pub struct MiddlewareStack {
+    pub(super) middleware: Vec<MiddlewareFactory>,
+}
+
+impl MiddlewareStack {
+    /// Appends middleware in execution order.
+    #[track_caller]
+    pub fn push(&mut self, middleware: impl Middleware) -> &mut Self {
+        self.middleware.push(defer_middleware(middleware));
+        self
+    }
+}
+
+/// An application hook run on every worker after the providers boot.
+pub(super) trait Booted: Send + Sync {
+    fn call<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
+}
+
+impl<F> Booted for F
+where
+    F: for<'s> AsyncFn(&'s Services) -> Result<(), Error> + Send + Sync,
+{
+    fn call<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>> {
+        Box::pin(self(services))
+    }
+}
+
+impl Configuration {
+    pub(super) fn new() -> Self {
+        Self {
+            providers: Vec::new(),
+            sections: Vec::new(),
+            services: Vec::new(),
+            swaps: Vec::new(),
+            hooks: Hooks::default(),
+            errors: Errors::default(),
+            environment: None,
+        }
+    }
+
+    /// Adds a package's provider.
+    ///
+    /// Providers run in the order they are added, before the application's
+    /// own hooks, so the application can replace anything they register.
+    pub fn provider(mut self, provider: impl Provider) -> Self {
+        self.providers.push(Box::new(provider));
+        self
+    }
+
+    /// Declares the application's own config sections.
+    pub fn with_config(mut self, declare: impl FnOnce(&mut Sections) + Send + 'static) -> Self {
+        self.sections.push(Box::new(declare));
+        self
+    }
+
+    /// Registers the application's own services, after every provider's.
+    ///
+    /// The closure runs once per process.
+    pub fn with_services(mut self, register: impl FnOnce(&mut Registrar<'_>) + Send + 'static) -> Self {
+        self.services.push(Box::new(register));
+        self
+    }
+
+    /// Adds application middleware, which runs before routing, on every worker.
+    pub fn with_middleware(mut self, add: impl Fn(&mut MiddlewareStack) + Send + Sync + 'static) -> Self {
+        self.hooks.middleware.push(Box::new(add));
+        self
+    }
+
+    /// Adds the application's routes on every worker, after every provider's.
+    pub fn with_routes(mut self, add: impl Fn(&mut Router) + Send + Sync + 'static) -> Self {
+        self.hooks.routes.push(Box::new(add));
+        self
+    }
+
+    /// Runs work on every worker after the providers boot, inside a context.
+    ///
+    /// # Errors
+    /// A failure returned by the hook stops startup.
+    pub fn booted(
+        mut self,
+        hook: impl for<'s> AsyncFn(&'s Services) -> Result<(), Error> + Send + Sync + 'static,
+    ) -> Self {
+        self.hooks.booted.push(Box::new(hook));
+        self
+    }
+
+    /// Replaces the handler that reports and renders failures.
+    ///
+    /// It receives returned [`Error`] values, framework rejections such as
+    /// `404` and `405`, and caught panics. The default handler reports nothing
+    /// and renders the standard JSON body. The handler is shared by every
+    /// worker, so it must be `Send + Sync`; reach worker services from it
+    /// through [`crate::context::current`].
+    pub fn error_handler(mut self, handler: impl ErrorHandler + Send + Sync + 'static) -> Self {
+        self.errors.set_handler(Arc::new(handler));
+        self
+    }
+
+    /// Gives failures caused by `E` the status `E` reports through [`HttpStatus`].
+    ///
+    /// The application searches each failure's source chain, so a wrapped `E`
+    /// also matches. A status chosen explicitly when the [`Error`] was built is
+    /// never replaced. Later registrations take precedence over earlier ones and
+    /// over the framework's own statuses.
+    pub fn error_status<E: HttpStatus>(mut self) -> Self {
+        self.errors.register::<E>();
+        self
+    }
+
+    /// Gives failures caused by `E` a fixed status.
+    ///
+    /// Use this for error types from other crates, which cannot implement
+    /// [`HttpStatus`] here, such as a database driver's error that should
+    /// respond with `503 Service Unavailable`. Matching and precedence follow
+    /// [`Self::error_status`].
+    pub fn map_error_status<E: StdError + 'static>(mut self, status: StatusCode) -> Self {
+        self.errors.map::<E>(status);
+        self
+    }
+
+    /// Loads config sections from `environment` instead of the process environment.
+    pub fn environment(mut self, environment: Environment) -> Self {
+        self.environment = Some(environment);
+        self
+    }
+
+    /// Replaces the binding for `T` with a value `make` builds on each worker.
+    ///
+    /// Swaps register after everything else, so they replace any binding.
+    /// Use them in tests: `.swap::<Stripe>(Stripe::fake)`.
+    #[track_caller]
+    pub fn swap<T: 'static>(mut self, make: impl Fn() -> T + Send + Sync + 'static) -> Self {
+        let location = Location::caller();
+        self.swaps.push(Box::new(move |services| {
+            services.swap_at::<T>(make, location);
+        }));
+        self
+    }
+
+    /// Replaces whatever implements the contract `K` with a value `make` builds on each worker.
+    ///
+    /// `.swap_as::<dyn Geocoder>(|| Box::new(FakeGeocoder))`.
+    #[track_caller]
+    pub fn swap_as<K: ?Sized + 'static>(mut self, make: impl Fn() -> Box<K> + Send + Sync + 'static) -> Self {
+        let location = Location::caller();
+        self.swaps.push(Box::new(move |services| {
+            services.swap_as_at::<K>(make, location);
+        }));
+        self
+    }
+
+    /// Prepares the application once per process.
+    ///
+    /// In order: every declared config section is loaded, every service is
+    /// registered, the binding table is checked for missing dependencies,
+    /// captive dependencies, and cycles, and the shared services are built.
+    /// Call it inside a Karmaio runtime, then build each worker's application
+    /// from the returned [`Blueprint`].
+    ///
+    /// # Errors
+    /// Returns every config problem together, every service problem together,
+    /// or the first shared service that fails to build. Shared services built
+    /// before a failure are shut down first.
+    pub async fn prepare(self) -> Result<Blueprint, Error> {
+        let environment = self.environment.unwrap_or_else(Environment::process);
+        let mut sections = Sections::new();
+        for provider in &self.providers {
+            provider.config(&mut sections);
+        }
+        for declare in self.sections {
+            declare(&mut sections);
+        }
+        let config = Arc::new(Config::load(&sections, &environment)?);
+
+        let mut pending: Vec<Pending> = Vec::new();
+        {
+            let mut registrar = Registrar::new(&config, &mut pending, "the configuration");
+            for descriptor in config.descriptors() {
+                registrar.push(descriptor);
+            }
+        }
+        for provider in &self.providers {
+            provider.register(&mut Registrar::new(&config, &mut pending, provider.name()));
+        }
+        for register in self.services {
+            register(&mut Registrar::new(&config, &mut pending, "the application"));
+        }
+        for swap in self.swaps {
+            swap(&mut Registrar::new(&config, &mut pending, "a swap"));
+        }
+        let table = Arc::new(Table::assemble(pending)?);
+
+        let process = Services::process(Arc::clone(&table), Arc::clone(&config));
+        let built = process.build_shared().await;
+        let (shared, order) = process.into_shared();
+        if let Err(error) = built {
+            super::blueprint::shut_down_shared(&shared, &order).await;
+            return Err(error);
+        }
+        Ok(Blueprint::new(
+            config,
+            table,
+            shared,
+            order,
+            self.providers,
+            self.hooks,
+            self.errors,
+        ))
+    }
+}

@@ -325,6 +325,33 @@ impl Services {
         found.ok_or_else(|| self.mismatch::<T>(key))
     }
 
+    /// Returns an already-built service registered for `T`, without building anything.
+    ///
+    /// Instances, config sections, shared services, and built singletons are
+    /// available; a lazy singleton that hasn't been used yet and scoped
+    /// services are not.
+    ///
+    /// # Errors
+    /// Returns an error when nothing registers `T`, or when it isn't built.
+    pub(crate) fn built<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
+        let key = self.key_of::<T>()?;
+        let binding = self.table.keys[key].binding;
+        let exposed = match &self.states[binding] {
+            State::Ready(exposed) => Some(exposed),
+            State::Cell(cell) => cell.get(),
+            State::Scoped | State::Unavailable => None,
+        }
+        .ok_or_else(|| {
+            Error::internal(NotBuilt {
+                service: self.table.bindings[binding].name,
+            })
+        })?;
+        exposed
+            .get(TypeId::of::<T>())
+            .and_then(ServiceRef::from_exposure)
+            .ok_or_else(|| self.mismatch::<T>(key))
+    }
+
     /// Returns the key `T` resolves through.
     pub(crate) fn key_of<T: ?Sized + 'static>(&self) -> Result<usize, Error> {
         self.table.key(TypeId::of::<T>()).ok_or_else(|| {
@@ -483,6 +510,13 @@ pub(crate) struct Unregistered {
 struct Mismatch {
     requested: &'static str,
     registered: &'static str,
+}
+
+/// A service read synchronously before it was built.
+#[derive(Debug, thiserror::Error)]
+#[error("`{service}` hasn't been built yet")]
+struct NotBuilt {
+    service: &'static str,
 }
 
 /// A request-taking scoped factory resolved outside a request.

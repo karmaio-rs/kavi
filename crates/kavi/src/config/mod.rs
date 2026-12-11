@@ -34,7 +34,7 @@
 //! missing or invalid variable stops startup, and every problem across every
 //! section is reported together. Loaded sections are shared by all workers;
 //! inject one as `&StripeConfig`, or read it ambiently with
-//! [`crate::config`].
+//! [`crate::config()`].
 //!
 //! Field types implement [`FromEnv`], or are an `Option`, a `Vec`, or a
 //! [`Secret`] of such a type. Values are read from the process environment by
@@ -52,13 +52,42 @@ use std::{
     sync::Arc,
 };
 
-use crate::services::Descriptor;
+use crate::{
+    Error, context,
+    services::{Descriptor, ServiceRef},
+};
 
 pub use environment::Environment;
 pub use field::{Field, FieldSpec, Loader, Source};
 pub use kavi_macros::Section;
 pub use secret::Secret;
 pub use value::{FromEnv, ValueError};
+
+/// Returns the loaded section `T` through the current unit of work.
+///
+/// Also available as `kavi::config::<T>()`. Prefer injecting `&T` into a
+/// controller or factory, which is checked when the application is built; use
+/// this where a parameter can't reach, such as in a model method or a helper.
+///
+/// ```rust
+/// # use kavi::{Error, config::Section};
+/// #[derive(Section)]
+/// struct MailConfig {
+///     #[env("MAIL_FROM")]
+///     from: String,
+/// }
+///
+/// fn sender() -> Result<String, Error> {
+///     Ok(kavi::config::<MailConfig>()?.from.clone())
+/// }
+/// ```
+///
+/// # Errors
+/// Returns an error outside every unit of work, or when section `T` wasn't
+/// declared.
+pub fn section<T: Section>() -> Result<ServiceRef<T>, Error> {
+    context::current()?.app().services.built::<T>()
+}
 
 /// A group of related settings loaded from environment variables.
 ///

@@ -1,4 +1,8 @@
-use std::{any::type_name, panic::Location, rc::Rc};
+use std::{
+    any::{TypeId, type_name},
+    panic::Location,
+    rc::Rc,
+};
 
 use super::{Controller, DispatchFuture, ErasedController, ErasedMiddleware, Middleware, Next};
 use crate::{
@@ -14,6 +18,7 @@ use crate::{
 pub(crate) struct Deferred<T: ?Sized> {
     name: &'static str,
     requirements: &'static [Requirement],
+    type_id: TypeId,
     location: &'static Location<'static>,
     bind: Bind<T>,
 }
@@ -31,6 +36,7 @@ pub(crate) fn defer_controller<C: Controller>(handler: C) -> ControllerFactory {
     Deferred {
         name: handler.name(),
         requirements: C::REQUIREMENTS,
+        type_id: TypeId::of::<C>(),
         location: Location::caller(),
         bind: Box::new(move |services, keys| {
             Box::new(Bound {
@@ -47,6 +53,7 @@ pub(crate) fn defer_middleware<M: Middleware>(handler: M) -> MiddlewareFactory {
     Deferred {
         name: handler.name(),
         requirements: M::REQUIREMENTS,
+        type_id: TypeId::of::<M>(),
         location: Location::caller(),
         bind: Box::new(move |services, keys| {
             Box::new(Bound {
@@ -59,6 +66,12 @@ pub(crate) fn defer_middleware<M: Middleware>(handler: M) -> MiddlewareFactory {
 }
 
 impl<T: ?Sized> Deferred<T> {
+    /// Identifies the handler's type, so URLs can be generated from it.
+    #[inline]
+    pub(crate) fn type_id(&self) -> TypeId {
+        self.type_id
+    }
+
     /// Resolves every requirement to a key, or records each missing one.
     pub(crate) fn bind(self, services: &Rc<Services>, missing: &mut Vec<MissingService>) -> Option<Box<T>> {
         let mut keys = Vec::with_capacity(self.requirements.len());

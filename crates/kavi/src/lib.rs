@@ -5,6 +5,19 @@
 //! [`foundation::server`] adapts accepted transports to the application.
 //! [`Error`] provides the shared framework error contract.
 //!
+//! An application is configured with [`Application::configure`], prepared once
+//! per process into a [`Blueprint`], and built on each worker. Packages plug in
+//! through [`Provider`]s. [`config`](mod@config) loads typed sections from the
+//! environment, and [`services`] holds each worker's registry: controllers,
+//! middleware, and factories declare the services they need as parameters, and
+//! the application checks every declaration before it serves anything.
+//!
+//! Every request, boot hook, and [`Application::scope`] runs inside a
+//! [`context::Context`]. Code anywhere below it reaches the context and the
+//! ambient helpers without new parameters: [`context::current`],
+//! [`config()`], [`service`], [`url::route`], and [`report`]. Each returns a
+//! `Result` outside a unit of work instead of panicking.
+//!
 //! A controller returns a response-convertible value, including `Result<T, E>`
 //! when both branches implement [`http::IntoResponse`]. A returned [`Error`]
 //! reaches the application's [`ErrorHandler`], which reports server errors and
@@ -42,7 +55,9 @@ pub mod routing;
 pub mod services;
 pub mod support;
 pub mod task;
+pub mod url;
 
+pub use config::section as config;
 pub use context::report;
 pub use foundation::Error;
 pub use foundation::{

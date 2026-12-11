@@ -1,4 +1,4 @@
-use std::{collections::HashMap, panic::Location, rc::Rc};
+use std::{any::TypeId, collections::HashMap, panic::Location, rc::Rc};
 
 use super::{
     BuildError, Group, Pattern, Resource, ResourceRoutes, Route, RouteInfo, RoutingTable, TypedPath,
@@ -248,6 +248,7 @@ impl Router {
             routes: Vec::new(),
             endpoints: Vec::new(),
             names: HashMap::new(),
+            handlers: HashMap::new(),
             middleware: Vec::new(),
             fallback: None,
             missing: Vec::new(),
@@ -269,6 +270,7 @@ impl Router {
         Ok(RoutingTable {
             paths,
             names: compiler.names,
+            handlers: compiler.handlers,
             routes: compiler.routes,
             endpoints: compiler.endpoints,
             middleware: compiler.middleware,
@@ -313,6 +315,8 @@ struct Compiler<'s> {
     routes: Vec<RouteInfo>,
     endpoints: Vec<Endpoint>,
     names: HashMap<String, usize>,
+    /// The routes each controller type is registered on, in registration order.
+    handlers: HashMap<TypeId, Vec<usize>>,
     middleware: Vec<Box<dyn ErasedMiddleware>>,
     fallback: Option<(Endpoint, &'static Location<'static>)>,
     /// Services that bound handlers declare but nothing registers.
@@ -393,6 +397,10 @@ impl Compiler<'_> {
 
                     let chain = self.inherit(inherited, route.middleware);
 
+                    self.handlers
+                        .entry(route.controller.type_id())
+                        .or_default()
+                        .push(self.routes.len());
                     self.routes.push(RouteInfo {
                         pattern,
                         methods: route.methods,

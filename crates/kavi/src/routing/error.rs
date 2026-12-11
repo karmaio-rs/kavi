@@ -115,6 +115,12 @@ pub enum UrlError {
     /// No registered route has this name.
     #[error("unknown route name {name:?}")]
     UnknownRoute { name: String },
+    /// The controller isn't registered on any route.
+    #[error("`{handler}` is not registered on any route")]
+    UnknownHandler { handler: String },
+    /// The controller is registered on several routes, so it doesn't identify one.
+    #[error("`{handler}` is registered on {routes} routes; name them and link by name instead")]
+    AmbiguousHandler { handler: String, routes: usize },
     /// A required capture was not supplied.
     #[error("missing route parameter {name:?}")]
     MissingParameter { name: String },

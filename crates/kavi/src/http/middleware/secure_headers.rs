@@ -211,7 +211,7 @@ impl SecureHeadersBuilder {
 }
 
 impl<S> Middleware<S> for SecureHeaders {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
         let mut response = next.run(request).await;
         for (name, value) in &self.operations {
             match value {
@@ -223,7 +223,7 @@ impl<S> Middleware<S> for SecureHeaders {
                 }
             }
         }
-        response
+        Ok(response)
     }
 }
 

@@ -2,7 +2,11 @@
 
 mod application;
 mod error;
+mod handler;
 pub mod server;
 
 pub use application::{Application, ApplicationBuilder};
-pub use error::{DefaultErrorHandler, Error, ErrorHandler, PanicError};
+pub use error::{Error, ErrorContext, OrAbort};
+pub use handler::{DefaultErrorHandler, ErrorHandler, HttpStatus, PanicError};
+
+pub(crate) use handler::Errors;

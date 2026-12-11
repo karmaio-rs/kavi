@@ -1,15 +1,15 @@
 //! Controllers and middleware borrowing application-owned requests.
 //!
-//! A Controller handles `&mut Request` and returns a concrete response. Handler
-//! adapters accept any response-convertible value, including `Result<T, E>` when
-//! both branches implement [`crate::http::IntoResponse`]. They convert the selected
-//! branch before returning to middleware; an application error keeps its own
-//! response representation.
+//! A Controller handles `&mut Request` and returns a response or a framework
+//! [`Error`]. Handler adapters accept any response-convertible value, including
+//! `Result<T, E>` when both branches implement [`crate::http::IntoResponse`].
+//! A returned [`Error`] reaches the application's [`crate::ErrorHandler`], which
+//! reports and renders it before the response returns to middleware.
 //!
 //! Middleware can modify the request before lending it to [`Next::run`], then
-//! inspect the request and concrete response afterward. Early responses skip the
-//! remaining chain. Returned errors do not reach the panic hook; a panic is
-//! contained separately by [`crate::Application`] and rendered as a generic 500.
+//! inspect the request and concrete response afterward. Early responses and
+//! returned errors skip the remaining chain. [`crate::Application`] also contains
+//! panics and passes them to the same error handler.
 //!
 //! Request data remains on the request; Next stores only the remaining call
 //! structure. Typed application dependencies are bound separately through Provide.
@@ -28,7 +28,7 @@ mod next;
 
 use std::{future::Future, pin::Pin};
 
-use crate::http::Response;
+use crate::{Error, http::Response};
 
 pub use controller::Controller;
 pub use dependencies::Provide;
@@ -42,4 +42,4 @@ pub(crate) use middleware::ErasedMiddleware;
 pub(crate) use next::Terminal;
 
 /// A borrowed local future used only at dispatch's dynamic storage boundary.
-pub(crate) type DispatchFuture<'a> = Pin<Box<dyn Future<Output = Response> + 'a>>;
+pub(crate) type DispatchFuture<'a> = Pin<Box<dyn Future<Output = Result<Response, Error>> + 'a>>;

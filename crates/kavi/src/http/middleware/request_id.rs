@@ -28,7 +28,7 @@ impl RequestId {
 }
 
 impl<S> Middleware<S> for RequestId {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
         let mut values = request.headers().get_all("x-request-id").iter();
         let valid = self.trust_incoming
             && values
@@ -41,7 +41,7 @@ impl<S> Middleware<S> for RequestId {
         let id = request.headers()["x-request-id"].clone();
         let mut response = next.run(request).await;
         response.headers_mut().entry("x-request-id").or_insert(id);
-        response
+        Ok(response)
     }
 }
 

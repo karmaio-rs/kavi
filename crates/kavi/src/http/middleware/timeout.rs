@@ -37,13 +37,12 @@ pub struct RequestTimedOut;
 pub struct RequestTimeout(pub Duration);
 
 impl<S> Middleware<S> for RequestTimeout {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
         let Some(deadline) = Instant::now().checked_add(self.0) else {
-            return Error::internal(std::io::Error::new(
+            return Err(Error::internal(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "unrepresentable request timeout",
-            ))
-            .into_response();
+            )));
         };
         let incoming = request.extensions().get::<IncomingAbort>().cloned();
         let source = CancellationSource::new();
@@ -54,7 +53,7 @@ impl<S> Middleware<S> for RequestTimeout {
         match result {
             Ok(mut response) => {
                 response.body_mut().retain_dispatch_scope(source);
-                response
+                Ok(response)
             }
             Err(_elapsed) => {
                 source.cancel();
@@ -62,7 +61,7 @@ impl<S> Middleware<S> for RequestTimeout {
                     incoming.cancel();
                 }
                 let _ = call.await;
-                Error::with_status(StatusCode::GATEWAY_TIMEOUT, RequestTimedOut).into_response()
+                Err(Error::with_status(StatusCode::GATEWAY_TIMEOUT, RequestTimedOut))
             }
         }
     }

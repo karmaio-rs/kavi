@@ -273,7 +273,7 @@ impl CorsBuilder {
 }
 
 impl<S> Middleware<S> for Cors {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
         let options = request.method() == Method::OPTIONS;
         let parsed = parse_request(request);
         // Initial metadata rejection outranks a preflight decision or parse error.
@@ -305,7 +305,7 @@ impl<S> Middleware<S> for Cors {
             }
         };
         self.decorate(&mut response, grant, preflight, options);
-        response
+        Ok(response)
     }
 }
 

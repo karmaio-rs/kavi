@@ -42,9 +42,11 @@ const BINARY: &str = "application/octet-stream";
 ///
 /// Implement this for your own types to return them directly from a
 /// controller. `Result<T, E>` also implements this trait when both branches
-/// implement it. The selected branch becomes a response at the handler boundary,
-/// so outer middleware always receives a concrete response. Application errors
-/// keep their own conversion and are not forced through [`Error`].
+/// implement it. At the handler boundary, [`Self::into_outcome`] separates the
+/// result: an [`Error`] goes to the application's [`crate::ErrorHandler`], and
+/// any other value becomes a response. Outer middleware always receive a
+/// concrete response. Application error types implementing this trait keep
+/// their own rendering unless they override [`Self::into_outcome`].
 ///
 /// A `(StatusCode, T)` overrides the converted response's status, except when
 /// JSON serialization failed or the value is a [`FileResponse`]. A serialization
@@ -85,6 +87,23 @@ const BINARY: &str = "application/octet-stream";
 pub trait IntoResponse {
     /// Converts this value into a complete response.
     fn into_response(self) -> Response;
+
+    /// Converts this value at a handler boundary, separating framework failures.
+    ///
+    /// The default converts the value with [`Self::into_response`]. [`Error`]
+    /// returns itself as `Err`, so the application's [`crate::ErrorHandler`]
+    /// reports and renders it. An application error type can override this to
+    /// return an [`Error`] and reach the same handler.
+    ///
+    /// # Errors
+    /// Returns the failure the error handler should render.
+    #[inline]
+    fn into_outcome(self) -> Result<Response, Error>
+    where
+        Self: Sized,
+    {
+        Ok(self.into_response())
+    }
 }
 
 impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
@@ -96,13 +115,30 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
             Err(error) => error.into_response(),
         }
     }
+
+    /// Separates the selected branch, so an [`Error`] reaches the error handler.
+    #[inline]
+    fn into_outcome(self) -> Result<Response, Error> {
+        match self {
+            Ok(value) => value.into_outcome(),
+            Err(error) => error.into_outcome(),
+        }
+    }
 }
 
 impl IntoResponse for Error {
     /// Renders a framework error using its default JSON representation.
+    ///
+    /// This bypasses the application's error handler and its registered
+    /// statuses. Return the error from a handler to reach them instead.
     #[inline]
     fn into_response(self) -> Response {
         Error::into_response(self)
+    }
+
+    #[inline]
+    fn into_outcome(self) -> Result<Response, Error> {
+        Err(self)
     }
 }
 

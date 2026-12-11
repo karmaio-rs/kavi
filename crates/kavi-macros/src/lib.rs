@@ -9,6 +9,7 @@ mod attributes;
 mod dependencies;
 mod generics;
 mod handler;
+mod http_status;
 mod return_type;
 mod typed_path;
 
@@ -44,11 +45,13 @@ pub fn derive_dependencies(input: TokenStream) -> TokenStream {
 /// provided value once per invocation. Mutable dependency references and cloning
 /// borrowed parameters are rejected. The function must return a response or a
 /// value implementing `IntoResponse`, including `Result<T, E>` when both branches
-/// implement it. The
+/// implement it. A returned `kavi::Error` reaches the application's error
+/// handler, so `?` works on any standard error. The
 /// original name becomes a zero-argument factory returning a zero-sized controller:
 /// register it with `router.get(path, show())`. The returned controller's `call`
 /// method accepts the original arguments for direct invocation as
-/// `show().call(request, &service).await`. Calling the factory does not execute
+/// `show().call(request, &service).await`, returning `Result<Response, Error>`
+/// without involving an error handler. Calling the factory does not execute
 /// the handler or allocate. Application dependencies are checked at registration
 /// and never stored in the request.
 /// Direct `call` invocations receive dependencies from the caller and do not
@@ -57,8 +60,8 @@ pub fn derive_dependencies(input: TokenStream) -> TokenStream {
 ///
 /// A returned response may be any value that converts into one, such as a
 /// `String`, a `StatusCode`, or a `response::JsonResponse` value. A returned
-/// `Result<T, E>` converts the selected branch before returning to middleware,
-/// allowing `?` with a response-convertible error type.
+/// `Result<T, E>` separates the selected branch through `IntoResponse::into_outcome`
+/// before returning to middleware.
 ///
 /// Type and const parameters belong to the factory and adapter; select them with
 /// the factory's turbofish when they cannot be inferred. Borrow lifetimes belong
@@ -134,6 +137,24 @@ pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_derive(TypedPath, attributes(typed_path))]
 pub fn derive_typed_path(input: TokenStream) -> TokenStream {
     typed_path::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Implements `HttpStatus`, giving an error type the HTTP status it responds with.
+///
+/// Put `#[status(..)]` on a struct, or on each variant of an enum. An enum may
+/// also carry a `#[status(..)]` that applies to every variant without its own.
+/// Every variant must end up with a status. The status is an integer literal,
+/// checked to be from 100 to 999 during expansion, or any expression producing
+/// a `StatusCode`, such as `StatusCode::CONFLICT`.
+///
+/// Register the type with `ApplicationBuilder::error_status` so failures it
+/// causes respond with its status. Variants may be conditionally compiled.
+/// `#[http_status(crate = "framework_alias")]` supports a renamed Kavi crate.
+#[proc_macro_derive(HttpStatus, attributes(status, http_status))]
+pub fn derive_http_status(input: TokenStream) -> TokenStream {
+    http_status::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

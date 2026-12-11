@@ -44,10 +44,8 @@ impl<F: Fn(IpAddr) -> bool> TrustedProxies<F> {
 
 impl<F: Fn(IpAddr) -> bool + 'static, S> Middleware<S> for TrustedProxies<F> {
     #[inline]
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
-        if let Err(error) = self.apply(request) {
-            return crate::Error::from(error).into_response();
-        }
-        next.run(request).await
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, crate::Error> {
+        self.apply(request)?;
+        Ok(next.run(request).await)
     }
 }

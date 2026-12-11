@@ -1,6 +1,9 @@
 use std::ops::AsyncFn;
 
-use crate::http::{IntoResponse, Request, Response};
+use crate::{
+    Error,
+    http::{IntoResponse, Request, Response},
+};
 
 use super::DispatchFuture;
 
@@ -9,12 +12,14 @@ use super::DispatchFuture;
 /// The application retains ownership of the request throughout dispatch. A
 /// controller may read or modify its head and consume its body through
 /// [`crate::http::RequestExt`]. It returns an owned response whose body may
-/// outlive dispatch; that body cannot borrow the request.
+/// outlive dispatch; that body cannot borrow the request. Alternatively, it
+/// returns an [`Error`], which the application's [`crate::ErrorHandler`]
+/// reports and renders before the response returns through middleware.
 ///
 /// A handler may return any [`IntoResponse`] value, including `Result<T, E>`
-/// when both branches implement that trait. The adapter converts the selected
-/// branch before returning through middleware. Application errors choose their
-/// own representation; returning `Err` does not invoke the panic handler.
+/// when both branches implement that trait. The adapter separates the selected
+/// branch with [`IntoResponse::into_outcome`], so `?` on any standard error
+/// reaches the error handler.
 ///
 /// ```rust
 /// use kavi::{Error, controller};
@@ -39,8 +44,11 @@ use super::DispatchFuture;
 /// be Send or Sync.
 #[allow(async_fn_in_trait)]
 pub trait Controller<S = ()>: 'static {
-    /// Handles the request and returns a complete response head and owned body.
-    async fn handle(&self, request: &mut Request, dependencies: &S) -> Response;
+    /// Handles the request and returns a complete response or a failure to render.
+    ///
+    /// # Errors
+    /// Returns a failure for the application's error handler.
+    async fn handle(&self, request: &mut Request, dependencies: &S) -> Result<Response, Error>;
 }
 
 impl<F, S, R> Controller<S> for F
@@ -49,8 +57,8 @@ where
     R: IntoResponse + 'static,
 {
     #[inline]
-    async fn handle(&self, request: &mut Request, _: &S) -> Response {
-        self(request).await.into_response()
+    async fn handle(&self, request: &mut Request, _: &S) -> Result<Response, Error> {
+        self(request).await.into_outcome()
     }
 }
 

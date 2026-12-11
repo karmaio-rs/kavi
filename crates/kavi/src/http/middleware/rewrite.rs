@@ -12,11 +12,9 @@ use crate::{
 pub struct NormalizePath;
 
 impl<S> Middleware<S> for NormalizePath {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
-        if let Err(error) = normalize(request) {
-            return error.into_response();
-        }
-        next.run(request).await
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+        normalize(request)?;
+        Ok(next.run(request).await)
     }
 }
 
@@ -60,23 +58,23 @@ impl Default for MethodOverride {
 }
 
 impl<S> Middleware<S> for MethodOverride {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
         if request.method() == Method::POST {
             let mut values = request.headers().get_all(&self.header).iter();
             if let Some(value) = values.next() {
                 if values.next().is_some() {
-                    return Error::status(StatusCode::BAD_REQUEST).into_response();
+                    return Err(Error::status(StatusCode::BAD_REQUEST));
                 }
                 let method = match Method::from_bytes(value.as_bytes()) {
                     Ok(method) => method,
-                    Err(error) => return Error::with_status(StatusCode::BAD_REQUEST, error).into_response(),
+                    Err(error) => return Err(Error::with_status(StatusCode::BAD_REQUEST, error)),
                 };
                 if !matches!(method, Method::PUT | Method::PATCH | Method::DELETE) {
-                    return Error::status(StatusCode::BAD_REQUEST).into_response();
+                    return Err(Error::status(StatusCode::BAD_REQUEST));
                 }
                 *request.method_mut() = method;
             }
         }
-        next.run(request).await
+        Ok(next.run(request).await)
     }
 }

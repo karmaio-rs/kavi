@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    DefaultErrorHandler, Error, ErrorHandler, PanicError,
+    Error, ErrorHandler, HttpStatus, PanicError,
     dispatch::{
         DispatchFuture, ErasedController, ErasedMiddleware, Middleware, MiddlewareFactory, Next, Terminal,
         defer_middleware,
@@ -21,20 +21,22 @@ use crate::{
     routing::{BuildError, RecognitionError, Router, RoutingTable},
 };
 
+use super::Errors;
+
 /// An assembled, worker-local application with no listener or runtime ownership.
 ///
 /// The application owns each request and lends mutable references through the
 /// middleware and controller chain. Every completed call returns an owned
-/// response. Handler results are converted at their boundary, so returned
-/// application errors do not reach the panic hook. Framework rejections are converted to responses before
-/// returning through middleware. A panic is contained and rendered as a generic
-/// 500. Original HEAD finalization occurs after all middleware returns.
+/// response. Returned [`Error`] values, framework rejections, and contained
+/// panics all reach one [`ErrorHandler`], which reports and renders them before
+/// the response returns through middleware. Original HEAD finalization occurs
+/// after all middleware returns.
 /// Calls can overlap on a worker. The application never spawns tasks.
 pub struct Application {
     router: RoutingTable,
     middleware: Vec<Box<dyn ErasedMiddleware>>,
     chain: Vec<usize>,
-    errors: Rc<dyn ErrorHandler>,
+    errors: Errors,
 }
 
 /// Binds routes and application middleware to the same typed dependency owner.
@@ -45,7 +47,7 @@ pub struct Application {
 pub struct ApplicationBuilder<S = ()> {
     router: Router<S>,
     middleware: Vec<MiddlewareFactory<S>>,
-    errors: Rc<dyn ErrorHandler>,
+    errors: Errors,
 }
 
 /// Representation hints retained for encoding a payload-free HEAD response.
@@ -61,7 +63,7 @@ impl Application {
         ApplicationBuilder {
             router,
             middleware: Vec::new(),
-            errors: Rc::new(DefaultErrorHandler),
+            errors: Errors::default(),
         }
     }
 
@@ -73,14 +75,15 @@ impl Application {
     /// Owns one request through dispatch and finalizes its returned response.
     ///
     /// Application middleware also surrounds metadata-validation failures. Such
-    /// failures produce an early response instead of entering routing. Middleware
-    /// may inspect and modify that response normally.
+    /// failures are rendered by the [`ErrorHandler`] instead of entering routing.
+    /// Middleware may inspect and modify that response normally.
     ///
     /// A panic from any middleware or controller is contained here. It is
-    /// reported and rendered by [`ErrorHandler`], producing a generic 500, so a
-    /// single request cannot take the worker task down. A panic in the serving
-    /// connection, before or after this call, is outside this boundary. Late
-    /// response-body failures belong to the serving connection as well.
+    /// reported and rendered by the [`ErrorHandler`] as a 500 with a
+    /// [`PanicError`] source, so a single request cannot take the worker task
+    /// down. A panic in the serving connection, before or after this call, is
+    /// outside this boundary. Late response-body failures belong to the serving
+    /// connection as well.
     ///
     /// The panic unwinds every frame between the defect and this boundary, so
     /// middleware that was awaiting downstream does not resume and cannot
@@ -92,15 +95,14 @@ impl Application {
         let routing = RouteDispatch(self);
         let terminal = match capture_metadata(&mut request) {
             Ok(()) => Terminal::Controller(&routing),
-            Err(error) => Terminal::Response(Box::new(Error::from(error).into_response())),
+            Err(error) => Terminal::Error(Box::new(Error::from(error))),
         };
-        let outcome = catch_panic(Next::new(&self.middleware, &self.chain, terminal).run(&mut request)).await;
-        let mut response = match outcome {
+        let next = Next::new(&self.middleware, &self.chain, terminal, &self.errors);
+        let mut response = match catch_panic(next.run(&mut request)).await {
             Ok(response) => response,
             Err(payload) => {
                 let error = Error::internal(PanicError::from_payload(&*payload));
-                self.errors.report(&error, &request);
-                self.errors.render(&error, &request)
+                self.errors.respond(error, &request)
             }
         };
         if head {
@@ -145,10 +147,12 @@ impl Application {
             }
             Err(error) => (
                 self.router.error_chain(),
-                Terminal::Response(Box::new(routing_response(error))),
+                Terminal::Error(Box::new(routing_error(error))),
             ),
         };
-        Next::new(self.router.middleware(), chain, terminal).run(request).await
+        Next::new(self.router.middleware(), chain, terminal, &self.errors)
+            .run(request)
+            .await
     }
 }
 
@@ -166,12 +170,12 @@ async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Se
     .await
 }
 
-/// Converts a route-recognition failure into a framework response.
-fn routing_response(error: RecognitionError) -> Response {
+/// Converts a route-recognition failure into a framework error.
+fn routing_error(error: RecognitionError) -> Error {
     match error {
-        RecognitionError::InvalidCapture(error) => Error::with_status(StatusCode::BAD_REQUEST, error).into_response(),
-        RecognitionError::NotFound => Error::not_found().into_response(),
-        RecognitionError::MethodNotAllowed(allowed) => Error::method_not_allowed(allowed).into_response(),
+        RecognitionError::InvalidCapture(error) => Error::with_status(StatusCode::BAD_REQUEST, error),
+        RecognitionError::NotFound => Error::not_found(),
+        RecognitionError::MethodNotAllowed(allowed) => Error::method_not_allowed(allowed),
     }
 }
 
@@ -180,7 +184,7 @@ struct RouteDispatch<'a>(&'a Application);
 
 impl ErasedController for RouteDispatch<'_> {
     fn call<'a>(&'a self, request: &'a mut Request) -> DispatchFuture<'a> {
-        Box::pin(self.0.dispatch(request))
+        Box::pin(async move { Ok(self.0.dispatch(request).await) })
     }
 }
 
@@ -209,15 +213,35 @@ impl<S: 'static> ApplicationBuilder<S> {
         self
     }
 
-    /// Replaces the handler that reports and renders a panic.
+    /// Replaces the handler that reports and renders failures.
     ///
-    /// Returned handler errors use their own response conversion and never
-    /// reach this handler. It only observes caught panics, which are rendered
-    /// as a generic 500 by default.
-    ///
-    /// The default handler reports nothing and renders the standard JSON body.
+    /// It receives returned [`Error`] values, framework rejections such as
+    /// `404` and `405`, and caught panics. The default handler reports nothing
+    /// and renders the standard JSON body.
     pub fn error_handler(mut self, handler: impl ErrorHandler + 'static) -> Self {
-        self.errors = Rc::new(handler);
+        self.errors.set_handler(Rc::new(handler));
+        self
+    }
+
+    /// Gives failures caused by `E` the status `E` reports through [`HttpStatus`].
+    ///
+    /// The application searches each failure's source chain, so a wrapped `E`
+    /// also matches. A status chosen explicitly when the [`Error`] was built is
+    /// never replaced. Later registrations take precedence over earlier ones and
+    /// over the framework's own statuses.
+    pub fn error_status<E: HttpStatus>(mut self) -> Self {
+        self.errors.register::<E>();
+        self
+    }
+
+    /// Gives failures caused by `E` a fixed status.
+    ///
+    /// Use this for error types from other crates, which cannot implement
+    /// [`HttpStatus`] here, such as a database driver's error that should
+    /// respond with `503 Service Unavailable`. Matching and precedence follow
+    /// [`Self::error_status`].
+    pub fn map_error_status<E: std::error::Error + 'static>(mut self, status: StatusCode) -> Self {
+        self.errors.map::<E>(status);
         self
     }
 

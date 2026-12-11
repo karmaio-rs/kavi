@@ -6,24 +6,29 @@
 //! [`Error`] provides the shared framework error contract.
 //!
 //! A controller returns a response-convertible value, including `Result<T, E>`
-//! when both branches implement [`http::IntoResponse`]. The adapter converts it
-//! before returning through middleware, so application errors retain their own
-//! status, headers, and body:
+//! when both branches implement [`http::IntoResponse`]. A returned [`Error`]
+//! reaches the application's [`ErrorHandler`], which reports server errors and
+//! renders every failure before the response returns through middleware. Any
+//! standard error converts into [`Error`], so `?` propagates foreign failures:
 //!
 //! ```rust
-//! use kavi::{Error, controller};
+//! use kavi::{Error, ErrorContext, controller};
 //! use kavi::http::{Request, RequestExt};
 //!
 //! #[controller]
 //! async fn show(request: &mut Request) -> Result<String, Error> {
 //!     let id = request.param::<u64>("id")?;
-//!     Ok(format!("user {id}"))
+//!     let motd = std::fs::read_to_string("motd.txt").context("the message of the day can't be read")?;
+//!     Ok(format!("user {id}: {motd}"))
 //! }
 //! ```
 //!
-//! The application panic hook is separate from returned errors. [`Application`]
-//! contains a panic, reports it to [`ErrorHandler`], and renders a generic 500 so the caller
-//! never sees the panic's message. Replace that rendering with
+//! Framework failures carry their own status. Give an application error type a
+//! status with `#[derive(HttpStatus)]` and [`ApplicationBuilder::error_status`], or map a
+//! foreign type with [`ApplicationBuilder::map_error_status`]; other sources
+//! respond with a 500. [`Application`] also contains panics and passes them to
+//! the same [`ErrorHandler`], which renders a generic 500 so the caller never
+//! sees the panic's message. Replace the handler with
 //! [`ApplicationBuilder::error_handler`].
 
 #![forbid(unsafe_code)]
@@ -35,5 +40,7 @@ pub mod routing;
 pub mod support;
 
 pub use foundation::Error;
-pub use foundation::{Application, ApplicationBuilder, DefaultErrorHandler, ErrorHandler, PanicError};
-pub use kavi_macros::{Dependencies, controller, middleware};
+pub use foundation::{
+    Application, ApplicationBuilder, DefaultErrorHandler, ErrorContext, ErrorHandler, HttpStatus, OrAbort, PanicError,
+};
+pub use kavi_macros::{Dependencies, HttpStatus, controller, middleware};

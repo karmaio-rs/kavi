@@ -25,12 +25,12 @@ impl<S> Middleware<S> for CookieMiddleware
 where
     S: Provide<Processor>,
 {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, dependencies: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, dependencies: &S) -> Result<Response, Error> {
         cookies::mark_enabled(request);
         let mut response = next.run(request).await;
         if let Err(error) = cookies::emit_cookies(&mut response, dependencies.provide()) {
-            return Error::internal(error).into_response();
+            return Err(Error::internal(error));
         }
-        response
+        Ok(response)
     }
 }

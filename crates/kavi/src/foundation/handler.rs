@@ -1,0 +1,204 @@
+use std::{any::Any, error::Error as StdError, fmt, rc::Rc};
+
+use http::StatusCode;
+
+use crate::http::{Request, Response};
+
+use super::Error;
+
+/// Reports and renders every failure that reaches the application boundary.
+///
+/// A controller or middleware returning `Err(Error)` reaches this handler, as do
+/// routing failures (`404`, `405`), rejected request metadata, and caught panics.
+/// The application first applies the statuses registered with
+/// [`crate::ApplicationBuilder::error_status`] and
+/// [`crate::ApplicationBuilder::map_error_status`], then asks
+/// [`Self::should_report`], reports the failure when it agrees, and renders it.
+/// Middleware outside the failing handler receive the rendered response, so they
+/// can decorate it like any other.
+///
+/// A handler result whose error type renders itself through
+/// [`crate::http::IntoResponse`] keeps that rendering and does not reach this
+/// handler, unless the type overrides
+/// [`crate::http::IntoResponse::into_outcome`].
+///
+/// A panic unwinds every frame between the defect and the application boundary,
+/// so middleware awaiting downstream does not resume and cannot decorate the
+/// 500. The rendered response must not describe the panic; [`PanicError`]
+/// carries its message for reports only.
+///
+/// ```rust
+/// use kavi::{Error, ErrorHandler, PanicError};
+/// use kavi::http::Request;
+///
+/// struct Logged;
+///
+/// impl ErrorHandler for Logged {
+///     fn report(&self, error: &Error, _request: &Request) {
+///         match error.downcast_ref::<PanicError>() {
+///             Some(panic) => eprintln!("panic: {}", panic.message()),
+///             None => eprintln!("{error}"),
+///         }
+///     }
+/// }
+/// ```
+pub trait ErrorHandler {
+    /// Decides whether a failure is reported.
+    ///
+    /// The default reports server errors (`5xx`) and treats every other status
+    /// as an expected outcome, such as a missing record or invalid input.
+    fn should_report(&self, error: &Error) -> bool {
+        error.status_code().is_server_error()
+    }
+
+    /// Observes a failure that [`Self::should_report`] accepted.
+    ///
+    /// The default implementation does nothing.
+    fn report(&self, error: &Error, request: &Request) {
+        let _ = (error, request);
+    }
+
+    /// Renders a failure into the response sent through the remaining middleware.
+    ///
+    /// The default renders [`Error::into_response`]'s JSON body.
+    fn render(&self, error: Error, request: &Request) -> Response {
+        let _ = request;
+        error.into_response()
+    }
+}
+
+/// The standard error handler.
+///
+/// It reports nothing and renders the standard JSON body.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultErrorHandler;
+
+impl ErrorHandler for DefaultErrorHandler {}
+
+/// Gives an application error type its HTTP status.
+///
+/// Register the type with [`crate::ApplicationBuilder::error_status`]. Any
+/// failure whose source chain contains this type then responds with the
+/// returned status, unless the failure's status was chosen explicitly.
+/// Unregistered types respond with `500 Internal Server Error`.
+///
+/// Derive it with `#[status(..)]` on a struct, or on each variant of an enum.
+/// An enum's own `#[status(..)]` applies to variants without one:
+///
+/// ```rust
+/// use kavi::HttpStatus;
+/// use kavi::http::StatusCode;
+///
+/// #[derive(Debug, thiserror::Error, HttpStatus)]
+/// #[error("This time slot is already booked")]
+/// #[status(409)]
+/// struct BookingConflict;
+///
+/// #[derive(Debug, thiserror::Error, HttpStatus)]
+/// #[status(500)]
+/// enum PaymentError {
+///     #[error("The card was declined")]
+///     #[status(StatusCode::PAYMENT_REQUIRED)]
+///     Declined,
+///     #[error("The amount {0} is below the minimum")]
+///     #[status(422)]
+///     BelowMinimum(u64),
+///     #[error("The receipt couldn't be saved")]
+///     Receipt(#[from] std::io::Error),
+/// }
+///
+/// assert_eq!(BookingConflict.status(), StatusCode::CONFLICT);
+/// assert_eq!(PaymentError::BelowMinimum(1).status(), StatusCode::UNPROCESSABLE_ENTITY);
+/// ```
+///
+/// Implement it by hand when the status depends on the error's data.
+pub trait HttpStatus: StdError + 'static {
+    /// Returns the status this failure responds with.
+    fn status(&self) -> StatusCode;
+}
+
+/// The panic that escaped a controller or middleware.
+///
+/// It is the source of the [`Error`] passed to [`ErrorHandler::report`], so a
+/// report can log what the panic said without the caller ever seeing it. The
+/// default rendering never exposes it, because a server error renders the
+/// status reason instead.
+#[derive(Debug)]
+pub struct PanicError {
+    message: String,
+}
+
+impl PanicError {
+    /// Captures the message from a panic payload.
+    ///
+    /// A panic carries either a `&str`, a `String`, or an arbitrary value. The
+    /// last case has no message, and a report records that instead.
+    pub fn from_payload(payload: &(dyn Any + Send)) -> Self {
+        let message = if let Some(message) = payload.downcast_ref::<&str>() {
+            (*message).to_owned()
+        } else if let Some(message) = payload.downcast_ref::<String>() {
+            message.clone()
+        } else {
+            String::from("a panic occurred without a message")
+        };
+        Self { message }
+    }
+
+    /// Returns the message the panic carried.
+    #[inline]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for PanicError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl StdError for PanicError {}
+
+/// Finds the registered status of one error in a failure's source chain.
+type StatusMapping = Box<dyn Fn(&(dyn StdError + 'static)) -> Option<StatusCode>>;
+
+/// The application's failure policy: registered statuses and its error handler.
+pub(crate) struct Errors {
+    handler: Rc<dyn ErrorHandler>,
+    /// Later registrations take precedence.
+    statuses: Vec<StatusMapping>,
+}
+
+impl Default for Errors {
+    fn default() -> Self {
+        Self {
+            handler: Rc::new(DefaultErrorHandler),
+            statuses: Vec::new(),
+        }
+    }
+}
+
+impl Errors {
+    pub(crate) fn set_handler(&mut self, handler: Rc<dyn ErrorHandler>) {
+        self.handler = handler;
+    }
+
+    pub(crate) fn register<E: HttpStatus>(&mut self) {
+        self.statuses
+            .push(Box::new(|error| error.downcast_ref::<E>().map(HttpStatus::status)));
+    }
+
+    pub(crate) fn map<E: StdError + 'static>(&mut self, status: StatusCode) {
+        self.statuses
+            .push(Box::new(move |error| error.is::<E>().then_some(status)));
+    }
+
+    /// Resolves the failure's status, reports it if the handler agrees, and renders it.
+    pub(crate) fn respond(&self, mut error: Error, request: &Request) -> Response {
+        error.resolve_status(|cause| self.statuses.iter().rev().find_map(|mapping| mapping(cause)));
+        if self.handler.should_report(&error) {
+            self.handler.report(&error, request);
+        }
+        self.handler.render(error, request)
+    }
+}

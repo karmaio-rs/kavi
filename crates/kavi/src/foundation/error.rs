@@ -1,13 +1,13 @@
-use std::{any::Any, convert::Infallible, error::Error as StdError, fmt, io};
+use std::{error::Error as StdError, fmt, io, panic::Location};
 
 use http::{
-    HeaderValue, StatusCode,
+    HeaderName, HeaderValue, StatusCode,
     header::{ALLOW, CONTENT_TYPE},
 };
 use vakya::body::CollectError;
 
 use crate::http::{
-    Body, MetadataError, Request, Response,
+    Body, MetadataError, Response,
     body::BodyLimitExceeded,
     extract::{BodyError, FormError, JsonError, ParamError, PathError, QueryError, TextError},
     multipart::MultipartError,
@@ -22,28 +22,50 @@ use crate::http::extract::TypedHeaderError;
 
 /// A failure with an HTTP status, response headers, and an optional typed source.
 ///
-/// Fallible helpers and extractors can return typed errors. Controllers and
-/// middleware may handle these locally or propagate them with `?` in a handler
-/// returning `Result<T, Error>`. Use
-/// [`Self::into_response`] for a JSON response with the assigned status and
-/// headers, or inspect the source and construct an application-specific response.
-/// The explicit public message is rendered at any status. Without one, client
-/// errors expose the source's display text; server errors use the status reason.
-/// Statuses without content produce an empty response.
+/// Any type implementing [`std::error::Error`] converts into `Error`, so `?`
+/// propagates foreign failures from a handler returning `Result<T, Error>`.
+/// The conversion records the caller's location for reports. Framework
+/// failures, such as a malformed JSON body, carry their own status. Other
+/// sources respond with `500 Internal Server Error` unless the application maps
+/// their type with [`crate::ApplicationBuilder::error_status`] or
+/// [`crate::ApplicationBuilder::map_error_status`]. A status chosen explicitly
+/// with a constructor such as [`Self::with_status`] is never replaced.
 ///
-/// Sources need not be `Send` or `Sync`, matching Karmaio's local execution model.
-/// Formatting reports the HTTP status; inspect [`StdError::source`] or
-/// [`Self::downcast_ref`] for the underlying details.
+/// A returned `Error` reaches the application's [`crate::ErrorHandler`], which
+/// decides whether to report it and renders it. Middleware then receive that
+/// rendered response. The default rendering is a JSON body with a `message`
+/// field. The explicit public message is rendered at any status. Without one,
+/// client errors expose the source's display text; server errors use the status
+/// reason. Statuses without content produce an empty response.
 ///
-#[derive(thiserror::Error)]
-#[error("HTTP request failed: {status}")]
+/// Context added with [`Self::context`] or [`crate::ErrorContext`] describes
+/// what the application was doing. It appears in reports and in this type's
+/// `Display` output, never in the rendered response.
+///
+/// `Error` does not implement [`std::error::Error`] itself, because the blanket
+/// conversion would otherwise include a conversion from `Error` into itself.
+/// Inspect its causes with [`Self::source`] and [`Self::chain`]. Sources need
+/// not be `Send` or `Sync`, matching Karmaio's local execution model.
 pub struct Error {
-    status: StatusCode,
+    status: Status,
     /// A client-facing message. It is rendered for every status.
     message: Option<Box<str>>,
-    #[source]
     source: Option<Box<dyn StdError + 'static>>,
     headers: Box<http::HeaderMap>,
+    /// Developer-facing descriptions, oldest first.
+    context: Vec<Box<str>>,
+    location: Option<&'static Location<'static>>,
+}
+
+/// How an error's status was determined.
+#[derive(Clone, Copy, Debug)]
+enum Status {
+    /// Chosen explicitly. Registered mappings never replace it.
+    Given(StatusCode),
+    /// Recognized from a framework source. A registered mapping may replace it.
+    Inferred(StatusCode),
+    /// Not yet known. Registered mappings resolve it, otherwise it is a 500.
+    Unresolved,
 }
 
 /// The body rendered for an unhandled error.
@@ -53,17 +75,25 @@ struct ErrorBody<'a> {
 }
 
 impl Error {
+    #[track_caller]
+    fn new(status: Status, message: Option<Box<str>>, source: Option<Box<dyn StdError + 'static>>) -> Self {
+        Self {
+            status,
+            message,
+            source,
+            headers: Box::default(),
+            context: Vec::new(),
+            location: Some(Location::caller()),
+        }
+    }
+
     /// Creates an intentional HTTP failure without an underlying source.
     ///
     /// The supplied status is retained as-is when converted to a response.
     #[inline]
+    #[track_caller]
     pub fn status(status: StatusCode) -> Self {
-        Self {
-            status,
-            message: None,
-            source: None,
-            headers: Box::default(),
-        }
+        Self::new(Status::Given(status), None, None)
     }
 
     /// Creates an intentional HTTP failure with a client-facing message.
@@ -71,87 +101,90 @@ impl Error {
     /// The message is rendered for every status, so it must not contain
     /// information the client should not receive.
     #[inline]
+    #[track_caller]
     pub fn message(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: Some(message.into().into_boxed_str()),
-            source: None,
-            headers: Box::default(),
-        }
+        Self::new(Status::Given(status), Some(message.into().into_boxed_str()), None)
     }
 
     /// Wraps an internal failure with a 500 status and retains its typed source.
+    ///
+    /// The status is explicit, so registered status mappings do not apply.
+    /// Use `?` or [`From`] to let them apply instead.
     #[inline]
+    #[track_caller]
     pub fn internal<E: StdError + 'static>(source: E) -> Self {
         Self::with_status(StatusCode::INTERNAL_SERVER_ERROR, source)
     }
 
     /// Retains a typed source with an explicitly chosen HTTP status.
     #[inline]
+    #[track_caller]
     pub fn with_status<E: StdError + 'static>(status: StatusCode, source: E) -> Self {
-        Self {
-            status,
-            message: None,
-            source: Some(Box::new(source)),
-            headers: Box::default(),
-        }
+        Self::new(Status::Given(status), None, Some(Box::new(source)))
     }
 
     /// Retains a typed source and a client-facing message.
     #[inline]
+    #[track_caller]
     pub fn with_message<E: StdError + 'static>(status: StatusCode, message: impl Into<String>, source: E) -> Self {
-        Self {
-            status,
-            message: Some(message.into().into_boxed_str()),
-            source: Some(Box::new(source)),
-            headers: Box::default(),
-        }
+        Self::new(
+            Status::Given(status),
+            Some(message.into().into_boxed_str()),
+            Some(Box::new(source)),
+        )
     }
 
     /// Creates a `404 Not Found` failure.
     #[inline]
+    #[track_caller]
     pub fn not_found() -> Self {
         Self::status(StatusCode::NOT_FOUND)
     }
 
     /// Creates a `400 Bad Request` failure with a client-facing message.
     #[inline]
+    #[track_caller]
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::message(StatusCode::BAD_REQUEST, message)
     }
 
     /// Creates a `401 Unauthorized` failure.
     ///
-    /// Add a `WWW-Authenticate` header through [`Self::headers_mut`] to
+    /// Add a `WWW-Authenticate` header through [`Self::with_header`] to
     /// describe the expected credentials.
     #[inline]
+    #[track_caller]
     pub fn unauthorized() -> Self {
         Self::status(StatusCode::UNAUTHORIZED)
     }
 
     /// Creates a `403 Forbidden` failure.
     #[inline]
+    #[track_caller]
     pub fn forbidden() -> Self {
         Self::status(StatusCode::FORBIDDEN)
     }
 
     /// Creates a `409 Conflict` failure with a client-facing message.
     #[inline]
+    #[track_caller]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::message(StatusCode::CONFLICT, message)
     }
 
     /// Creates a `422 Unprocessable Entity` failure with a client-facing message.
     #[inline]
+    #[track_caller]
     pub fn unprocessable(message: impl Into<String>) -> Self {
         Self::message(StatusCode::UNPROCESSABLE_ENTITY, message)
     }
 
     /// Creates a `429 Too Many Requests` failure.
     ///
-    /// Add a `Retry-After` header through [`Self::headers_mut`] to describe
+    /// Add a `Retry-After` header through [`Self::with_header`] to describe
     /// when the client may retry.
     #[inline]
+    #[track_caller]
     pub fn too_many_requests() -> Self {
         Self::status(StatusCode::TOO_MANY_REQUESTS)
     }
@@ -159,6 +192,7 @@ impl Error {
     /// Creates a `405 Method Not Allowed` failure listing the allowed methods.
     ///
     /// The list is published in the `Allow` header.
+    #[track_caller]
     pub fn method_not_allowed(allowed: impl IntoIterator<Item = crate::http::Method>) -> Self {
         let methods = allowed
             .into_iter()
@@ -172,6 +206,29 @@ impl Error {
         error
     }
 
+    /// Adds a developer-facing description of what was being attempted.
+    ///
+    /// Context appears in reports and in `Display` output, most recent first.
+    /// It is never rendered to the client, so it may name identifiers or
+    /// tenants. The status, source, and location are unchanged.
+    #[must_use]
+    pub fn context(mut self, context: impl fmt::Display) -> Self {
+        self.context.push(context.to_string().into_boxed_str());
+        self
+    }
+
+    /// Returns the added context, most recent first.
+    pub fn contexts(&self) -> impl Iterator<Item = &str> {
+        self.context.iter().rev().map(AsRef::as_ref)
+    }
+
+    /// Adds a response header, such as `Retry-After`, replacing any previous value.
+    #[must_use]
+    pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.insert(name, value);
+        self
+    }
+
     /// Borrows headers retained for response conversion.
     pub fn headers(&self) -> &http::HeaderMap {
         &self.headers
@@ -183,9 +240,16 @@ impl Error {
     }
 
     /// Returns the HTTP status assigned to this failure.
+    ///
+    /// Before the application resolves registered mappings, a source of an
+    /// unrecognized type reports `500 Internal Server Error`. The error handler
+    /// always receives the resolved status.
     #[inline]
     pub fn status_code(&self) -> StatusCode {
-        self.status
+        match self.status {
+            Status::Given(status) | Status::Inferred(status) => status,
+            Status::Unresolved => StatusCode::INTERNAL_SERVER_ERROR,
+        }
     }
 
     /// Returns the client-facing message, when one was assigned.
@@ -197,19 +261,60 @@ impl Error {
         self.message.as_deref()
     }
 
+    /// Returns where this error was created or converted, when known.
+    #[inline]
+    pub fn location(&self) -> Option<&'static Location<'static>> {
+        self.location
+    }
+
+    /// Returns the immediately wrapped source.
+    #[inline]
+    pub fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source.as_deref()
+    }
+
+    /// Iterates the wrapped source and each of its causes in order.
+    pub fn chain(&self) -> impl Iterator<Item = &(dyn StdError + 'static)> {
+        std::iter::successors(self.source(), |&error| error.source())
+    }
+
     /// Returns the immediately wrapped source if it has the requested type.
     ///
-    /// This does not search deeper entries in the source chain.
+    /// This does not search deeper entries in the source chain; use
+    /// [`Self::chain`] for that.
     #[inline]
     pub fn downcast_ref<E: StdError + 'static>(&self) -> Option<&E> {
         self.source.as_deref()?.downcast_ref()
     }
 
+    /// Applies a registered status when none was chosen explicitly.
+    ///
+    /// `mapped` returns the status registered for one error in the chain. The
+    /// first cause with a registered status wins; otherwise a framework cause
+    /// deeper in the chain supplies its status.
+    pub(crate) fn resolve_status(&mut self, mapped: impl Fn(&(dyn StdError + 'static)) -> Option<StatusCode>) {
+        if matches!(self.status, Status::Given(_)) {
+            return;
+        }
+        let registered = self.chain().find_map(&mapped);
+        if let Some(status) = registered {
+            self.status = Status::Given(status);
+            return;
+        }
+        if matches!(self.status, Status::Unresolved) {
+            let inferred = self.chain().find_map(framework_status);
+            if let Some(status) = inferred {
+                self.status = Status::Inferred(status);
+            }
+        }
+    }
+
     /// Explicitly renders this failure as a response with its HTTP status.
     ///
-    /// The body is a JSON object with a single `message` field. Call this where
-    /// the failure is handled. Outer middleware receives the resulting response
-    /// and can inspect or replace it normally.
+    /// The body is a JSON object with a single `message` field. Returning an
+    /// `Error` from a handler is usually better, because it reaches the
+    /// application's error handler. Call this where the failure is handled
+    /// and its rendering is final.
     #[inline]
     pub fn into_response(self) -> Response {
         self.to_response()
@@ -220,9 +325,10 @@ impl Error {
     /// The body is a JSON object with a single `message` field. The message is
     /// the explicit public message when one was assigned, otherwise the
     /// source's display text for a client error, otherwise the canonical
-    /// reason for the status. A server error never exposes its source.
+    /// reason for the status. A server error never exposes its source, and
+    /// context is never rendered.
     pub fn to_response(&self) -> Response {
-        let status = self.status;
+        let status = self.status_code();
         let mut response = Response::new(Body::empty());
         *response.status_mut() = status;
         *response.headers_mut() = self.headers.as_ref().clone();
@@ -245,147 +351,266 @@ impl Error {
         if let Some(message) = &self.message {
             return message.to_string();
         }
+        let status = self.status_code();
         // A client error is actionable, so its source explains what was wrong.
         // A server error must never expose an internal source.
-        if self.status.is_client_error()
+        if status.is_client_error()
             && let Some(source) = &self.source
         {
             return source.to_string();
         }
-        self.status.canonical_reason().unwrap_or("Error").to_string()
+        status.canonical_reason().unwrap_or("Error").to_string()
+    }
+}
+
+/// Shows the context, most recent first, followed by the public message, the
+/// source, or the status reason. This text is for logs, not for clients.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for context in self.contexts() {
+            write!(f, "{context}: ")?;
+        }
+        match (&self.message, &self.source) {
+            (_, Some(source)) => write!(f, "{source}"),
+            (Some(message), None) => f.write_str(message),
+            (None, None) => f.write_str(self.status_code().canonical_reason().unwrap_or("Error")),
+        }
     }
 }
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
-            .field("status", &self.status)
+            .field("status", &self.status_code())
             .field("message", &self.message)
-            .field("has_source", &self.source.is_some())
+            .field("context", &self.context)
+            .field("location", &self.location)
+            .field("source", &self.source)
             .finish()
     }
 }
 
-/// Observes and renders a panic that escapes a controller or middleware.
+/// Converts any standard error, so `?` works on foreign failures.
 ///
-/// Handler results are converted into responses at their controller or
-/// middleware boundary, using the selected branch's `IntoResponse` implementation.
-/// Returned application errors do not reach this hook. A panic is a separate
-/// defect: the framework catches it at the application boundary and renders a
-/// generic 500.
+/// Framework failures keep their documented status. Other sources stay
+/// unresolved until the application applies its registered mappings, and
+/// respond with `500 Internal Server Error` when none matches.
+impl<E: StdError + 'static> From<E> for Error {
+    #[track_caller]
+    fn from(source: E) -> Self {
+        let status = framework_status(&source).map_or(Status::Unresolved, Status::Inferred);
+        Self::new(status, None, Some(Box::new(source)))
+    }
+}
+
+/// Adds context to a failed result while converting it into [`Error`].
 ///
-/// The framework reports the panic once, then renders it. Both hooks receive
-/// the request, so an implementation can correlate the failure with a request
-/// ID. What is rendered must not describe the panic; [`PanicError`] carries the
-/// message for observation only.
+/// Implemented for any `Result` whose error is an [`Error`] or a standard
+/// error. Context is developer-facing: it appears in reports and logs, never
+/// in the rendered response. A converted error records the caller's location.
 ///
-/// Because the panic unwinds the middleware chain, middleware awaiting
-/// downstream does not resume and cannot decorate the rendered response.
-/// Branding the 500 belongs in this handler instead.
+/// ```rust
+/// use kavi::{Error, ErrorContext};
 ///
-/// The default implementation reports nothing and renders the standard JSON
-/// body with `500 Internal Server Error`.
-///
-/// ```rust,ignore
-/// use kavi::{Error, ErrorHandler, PanicError};
-/// use kavi::http::{Request, Response};
-///
-/// struct Logged;
-///
-/// impl ErrorHandler for Logged {
-///     fn report(&self, error: &Error, _request: &Request) {
-///         if let Some(panic) = error.downcast_ref::<PanicError>() {
-///             eprintln!("panic: {}", panic.message());
-///         }
-///     }
+/// fn read_license() -> Result<String, Error> {
+///     std::fs::read_to_string("license.txt").context("the license can't be read")
 /// }
 /// ```
-pub trait ErrorHandler {
-    /// Observes a caught panic before it is rendered.
+pub trait ErrorContext<T>: sealed::Sealed {
+    /// Wraps a failure with a description of what was being attempted.
     ///
-    /// The default implementation does nothing.
-    fn report(&self, error: &Error, request: &Request) {
-        let _ = (error, request);
+    /// # Errors
+    /// Returns the converted failure with the added context.
+    fn context<C: fmt::Display>(self, context: C) -> Result<T, Error>;
+
+    /// Wraps a failure with a lazily built description.
+    ///
+    /// # Errors
+    /// Returns the converted failure with the added context.
+    fn with_context<C: fmt::Display, F: FnOnce() -> C>(self, context: F) -> Result<T, Error>;
+}
+
+impl<T, E: sealed::IntoError> ErrorContext<T> for Result<T, E> {
+    #[track_caller]
+    fn context<C: fmt::Display>(self, context: C) -> Result<T, Error> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into_error().context(context)),
+        }
     }
 
-    /// Renders a caught panic into a response.
-    ///
-    /// The default implementation renders the standard JSON body.
-    fn render(&self, error: &Error, request: &Request) -> Response {
-        let _ = request;
-        error.to_response()
+    #[track_caller]
+    fn with_context<C: fmt::Display, F: FnOnce() -> C>(self, context: F) -> Result<T, Error> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into_error().context(context())),
+        }
     }
 }
 
-/// The panic that escaped a controller or middleware.
+/// Turns an absent value into an HTTP failure.
 ///
-/// It is the source of the [`Error`] passed to [`ErrorHandler::report`], so a
-/// report can log what the panic said without the caller ever seeing it. The
-/// default rendering never exposes it, because a server error renders the
-/// status reason instead.
-#[derive(Debug)]
-pub struct PanicError {
-    message: String,
-}
-
-impl PanicError {
-    /// Captures the message from a panic payload.
-    ///
-    /// A panic carries either a `&str`, a `String`, or an arbitrary value. The
-    /// last case has no message, and a report records that instead.
-    pub fn from_payload(payload: &(dyn Any + Send)) -> Self {
-        let message = if let Some(message) = payload.downcast_ref::<&str>() {
-            (*message).to_owned()
-        } else if let Some(message) = payload.downcast_ref::<String>() {
-            message.clone()
-        } else {
-            String::from("a panic occurred without a message")
-        };
-        Self { message }
-    }
-
-    /// Returns the message the panic carried.
-    #[inline]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for PanicError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl StdError for PanicError {}
-
-/// The standard error handler.
+/// ```rust
+/// use kavi::{Error, OrAbort};
+/// use kavi::http::StatusCode;
 ///
-/// It reports nothing and renders the standard JSON body.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DefaultErrorHandler;
+/// fn find(id: u64) -> Result<&'static str, Error> {
+///     let name = (id == 1).then_some("Ada").or_abort(StatusCode::NOT_FOUND)?;
+///     Ok(name)
+/// }
+/// ```
+pub trait OrAbort<T>: sealed::Sealed {
+    /// Returns the value, or a failure with the given status.
+    ///
+    /// # Errors
+    /// Returns [`Error::status`] when the value is absent.
+    fn or_abort(self, status: StatusCode) -> Result<T, Error>;
 
-impl ErrorHandler for DefaultErrorHandler {}
+    /// Returns the value, or a `404 Not Found` failure.
+    ///
+    /// # Errors
+    /// Returns [`Error::not_found`] when the value is absent.
+    fn or_not_found(self) -> Result<T, Error>;
+}
 
-impl From<io::Error> for Error {
+impl<T> OrAbort<T> for Option<T> {
     #[inline]
-    fn from(source: io::Error) -> Self {
-        Self::internal(source)
+    #[track_caller]
+    fn or_abort(self, status: StatusCode) -> Result<T, Error> {
+        match self {
+            Some(value) => Ok(value),
+            None => Err(Error::status(status)),
+        }
+    }
+
+    #[inline]
+    #[track_caller]
+    fn or_not_found(self) -> Result<T, Error> {
+        self.or_abort(StatusCode::NOT_FOUND)
     }
 }
 
-impl From<MetadataError> for Error {
-    #[inline]
-    fn from(source: MetadataError) -> Self {
-        Self::with_status(StatusCode::BAD_REQUEST, source)
+/// Returns early with an HTTP failure.
+///
+/// `abort!(status)` returns [`Error::status`]. `abort!(status, "format", args..)`
+/// returns [`Error::message`] with a formatted client-facing message. The
+/// failure converts into the enclosing function's error type with `Into`.
+///
+/// ```rust
+/// use kavi::{Error, abort};
+/// use kavi::http::StatusCode;
+///
+/// fn rename(taken: bool, name: &str) -> Result<(), Error> {
+///     if taken {
+///         abort!(StatusCode::CONFLICT, "The name `{name}` is taken.");
+///     }
+///     Ok(())
+/// }
+/// ```
+#[macro_export]
+macro_rules! abort {
+    ($status:expr $(,)?) => {
+        return ::core::result::Result::Err(::core::convert::Into::into($crate::Error::status($status)))
+    };
+    ($status:expr, $($message:tt)+) => {
+        return ::core::result::Result::Err(::core::convert::Into::into($crate::Error::message(
+            $status,
+            ::std::format!($($message)+),
+        )))
+    };
+}
+
+mod sealed {
+    use super::{Error, StdError};
+
+    pub trait Sealed {}
+
+    impl<T, E> Sealed for Result<T, E> {}
+    impl<T> Sealed for Option<T> {}
+
+    /// Converts either an [`Error`] or a standard error, keeping the caller's location.
+    pub trait IntoError {
+        fn into_error(self) -> Error;
+    }
+
+    impl IntoError for Error {
+        #[inline]
+        fn into_error(self) -> Error {
+            self
+        }
+    }
+
+    impl<E: StdError + 'static> IntoError for E {
+        #[inline]
+        #[track_caller]
+        fn into_error(self) -> Error {
+            Error::from(self)
+        }
     }
 }
 
-impl From<Infallible> for Error {
-    #[inline]
-    fn from(source: Infallible) -> Self {
-        match source {}
+/// The documented status of a framework failure, recognized by its type.
+pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<StatusCode> {
+    if let Some(error) = error.downcast_ref::<JsonError>() {
+        return Some(match error {
+            JsonError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            JsonError::Deserialize(_) => StatusCode::BAD_REQUEST,
+            JsonError::Body(error) => collection_status(error),
+        });
     }
+    if let Some(error) = error.downcast_ref::<FormError>() {
+        return Some(match error {
+            FormError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            FormError::Deserialize(_) => StatusCode::BAD_REQUEST,
+            FormError::Body(error) => collection_status(error),
+        });
+    }
+    if let Some(error) = error.downcast_ref::<MultipartError>() {
+        return Some(multipart_status(error));
+    }
+    if let Some(BodyError::Collect(error)) = error.downcast_ref::<BodyError>() {
+        return Some(collection_status(error));
+    }
+    if let Some(error) = error.downcast_ref::<TextError>() {
+        return Some(match error {
+            TextError::Utf8(_) => StatusCode::BAD_REQUEST,
+            TextError::Body(error) => collection_status(error),
+        });
+    }
+    if let Some(error) = error.downcast_ref::<PathError>() {
+        return Some(match error {
+            PathError::Missing => StatusCode::INTERNAL_SERVER_ERROR,
+            PathError::Deserialize(_) => StatusCode::BAD_REQUEST,
+        });
+    }
+    if let Some(error) = error.downcast_ref::<ParamError>() {
+        return Some(match error {
+            ParamError::Missing { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            ParamError::Deserialize { .. } => StatusCode::BAD_REQUEST,
+        });
+    }
+    if error.is::<QueryError>() || error.is::<MetadataError>() {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    #[cfg(feature = "typed-headers")]
+    if error.is::<TypedHeaderError>() {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    #[cfg(feature = "cookies")]
+    if let Some(error) = error.downcast_ref::<CookieError>() {
+        return Some(match error {
+            CookieError::Disabled => StatusCode::INTERNAL_SERVER_ERROR,
+            CookieError::Header(_) | CookieError::Parse(_) => StatusCode::BAD_REQUEST,
+        });
+    }
+    if let Some(error) = error.downcast_ref::<CollectError<vakya::error::Error>>() {
+        return Some(collection_status(error));
+    }
+    if error.is::<BodyLimitExceeded>() || error.is::<vakya::error::Error>() || error.is::<io::Error>() {
+        // A transport or I/O failure is a server error unless a body limit caused it.
+        return body_limit_source(error).then_some(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    None
 }
 
 // Body sources may be custom producers or transport failures. Keep their default
@@ -398,147 +623,22 @@ fn collection_status(source: &CollectError<vakya::error::Error>) -> StatusCode {
     }
 }
 
-impl From<BodyLimitExceeded> for Error {
-    #[inline]
-    fn from(source: BodyLimitExceeded) -> Self {
-        Self::with_status(StatusCode::PAYLOAD_TOO_LARGE, source)
+fn multipart_status(source: &MultipartError) -> StatusCode {
+    if body_limit_source(source) {
+        return StatusCode::PAYLOAD_TOO_LARGE;
     }
-}
-
-impl From<CollectError<vakya::error::Error>> for Error {
-    #[inline]
-    fn from(source: CollectError<vakya::error::Error>) -> Self {
-        Self::with_status(collection_status(&source), source)
-    }
-}
-
-impl From<JsonError> for Error {
-    #[inline]
-    fn from(source: JsonError) -> Self {
-        let status = match &source {
-            JsonError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            JsonError::Deserialize(_) => StatusCode::BAD_REQUEST,
-            JsonError::Body(error) => collection_status(error),
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<FormError> for Error {
-    #[inline]
-    fn from(source: FormError) -> Self {
-        let status = match &source {
-            FormError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            FormError::Deserialize(_) => StatusCode::BAD_REQUEST,
-            FormError::Body(error) => collection_status(error),
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<MultipartError> for Error {
-    #[inline]
-    fn from(source: MultipartError) -> Self {
-        let status = if body_limit_source(&source) {
-            StatusCode::PAYLOAD_TOO_LARGE
-        } else {
-            match &source {
-                MultipartError::NoMultipart | MultipartError::DecodeContentType(_) => {
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE
-                }
-                MultipartError::FieldSizeExceeded { .. }
-                | MultipartError::PreambleSizeExceeded { .. }
-                | MultipartError::HeadersSizeExceeded { .. }
-                | MultipartError::BoundaryPaddingSizeExceeded { .. }
-                | MultipartError::FieldCountExceeded { .. }
-                | MultipartError::ReadHeaderFailed(httparse::Error::TooManyHeaders) => StatusCode::PAYLOAD_TOO_LARGE,
-                MultipartError::StreamReadFailed(_) | MultipartError::Write(_) | MultipartError::Terminated => {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                }
-                _ => StatusCode::BAD_REQUEST,
-            }
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<BodyError> for Error {
-    #[inline]
-    fn from(source: BodyError) -> Self {
-        let BodyError::Collect(error) = &source;
-        Self::with_status(collection_status(error), source)
-    }
-}
-
-impl From<TextError> for Error {
-    #[inline]
-    fn from(source: TextError) -> Self {
-        let status = match &source {
-            TextError::Utf8(_) => StatusCode::BAD_REQUEST,
-            TextError::Body(error) => collection_status(error),
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<PathError> for Error {
-    #[inline]
-    fn from(source: PathError) -> Self {
-        let status = match &source {
-            PathError::Missing => StatusCode::INTERNAL_SERVER_ERROR,
-            PathError::Deserialize(_) => StatusCode::BAD_REQUEST,
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<ParamError> for Error {
-    #[inline]
-    fn from(source: ParamError) -> Self {
-        let status = match &source {
-            ParamError::Missing { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            ParamError::Deserialize { .. } => StatusCode::BAD_REQUEST,
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<QueryError> for Error {
-    #[inline]
-    fn from(source: QueryError) -> Self {
-        Self::with_status(StatusCode::BAD_REQUEST, source)
-    }
-}
-
-#[cfg(feature = "typed-headers")]
-impl From<TypedHeaderError> for Error {
-    #[inline]
-    fn from(source: TypedHeaderError) -> Self {
-        Self::with_status(StatusCode::BAD_REQUEST, source)
-    }
-}
-
-#[cfg(feature = "cookies")]
-impl From<CookieError> for Error {
-    #[inline]
-    fn from(source: CookieError) -> Self {
-        let status = match &source {
-            CookieError::Disabled => StatusCode::INTERNAL_SERVER_ERROR,
-            CookieError::Header(_) | CookieError::Parse(_) => StatusCode::BAD_REQUEST,
-        };
-        Self::with_status(status, source)
-    }
-}
-
-impl From<vakya::error::Error> for Error {
-    fn from(source: vakya::error::Error) -> Self {
-        let status = StatusCode::INTERNAL_SERVER_ERROR;
-        let status = if body_limit_source(&source) {
-            StatusCode::PAYLOAD_TOO_LARGE
-        } else {
-            status
-        };
-        Self::with_status(status, source)
+    match source {
+        MultipartError::NoMultipart | MultipartError::DecodeContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        MultipartError::FieldSizeExceeded { .. }
+        | MultipartError::PreambleSizeExceeded { .. }
+        | MultipartError::HeadersSizeExceeded { .. }
+        | MultipartError::BoundaryPaddingSizeExceeded { .. }
+        | MultipartError::FieldCountExceeded { .. }
+        | MultipartError::ReadHeaderFailed(httparse::Error::TooManyHeaders) => StatusCode::PAYLOAD_TOO_LARGE,
+        MultipartError::StreamReadFailed(_) | MultipartError::Write(_) | MultipartError::Terminated => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        _ => StatusCode::BAD_REQUEST,
     }
 }
 

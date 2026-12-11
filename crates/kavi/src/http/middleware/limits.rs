@@ -41,14 +41,14 @@ impl Default for BodyLimit {
 }
 
 impl<S> Middleware<S> for BodyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
         if declared_too_large(request, self.0) {
-            return Error::from(BodyLimitExceeded { limit: self.0 }).into_response();
+            return Err(Error::from(BodyLimitExceeded { limit: self.0 }));
         }
         if let Err(error) = request.body_mut().limit(self.0) {
-            return Error::from(error).into_response();
+            return Err(Error::from(error));
         }
-        next.run(request).await
+        Ok(next.run(request).await)
     }
 }
 
@@ -113,7 +113,7 @@ impl ConcurrencyLimit {
 }
 
 impl<S> Middleware<S> for ConcurrencyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
         // The semaphore is never closed, so acquisition fails only on overload.
         let permit = if self.queue {
             self.permits.acquire().await.ok()
@@ -121,8 +121,8 @@ impl<S> Middleware<S> for ConcurrencyLimit {
             self.permits.try_acquire().ok()
         };
         let Some(_permit) = permit else {
-            return Error::status(StatusCode::SERVICE_UNAVAILABLE).into_response();
+            return Err(Error::status(StatusCode::SERVICE_UNAVAILABLE));
         };
-        next.run(request).await
+        Ok(next.run(request).await)
     }
 }

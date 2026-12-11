@@ -1,6 +1,9 @@
 use std::ops::AsyncFn;
 
-use crate::http::{IntoResponse, Request, Response};
+use crate::{
+    Error,
+    http::{IntoResponse, Request, Response},
+};
 
 use super::{DispatchFuture, Next};
 
@@ -13,9 +16,9 @@ use super::{DispatchFuture, Next};
 ///
 /// Downstream handler results are converted before returning through
 /// [`Next::run`], so middleware receives a concrete response for both success
-/// and application rejection. A middleware function may itself return
-/// `Result<T, E>` when both branches implement [`IntoResponse`]; outer middleware
-/// then receives its converted response as well.
+/// and failure; a downstream [`Error`] has already been reported and rendered by
+/// the application's [`crate::ErrorHandler`]. A middleware may itself return an
+/// [`Error`] to short-circuit, and outer middleware receive its rendered response.
 ///
 /// The [`macro@crate::middleware`] macro binds application dependencies through
 /// [`super::Provide`]. Dependencies remain separate from the request. Borrowed
@@ -23,10 +26,9 @@ use super::{DispatchFuture, Next};
 /// acquires an owned handle. Register the generated factory with the router or
 /// application builder.
 ///
-/// Every completed call returns Response, including rejections and business
-/// failures. Use a response-convertible error type to propagate failures with `?`.
-/// Outer middleware receives responses for routing misses and framework checks as
-/// well. Returning a response does not mean its streaming body was transmitted.
+/// Every completed call returns a response or an [`Error`]; `?` works on any
+/// standard error. Outer middleware receives rendered responses for routing
+/// misses and framework checks as well. Returning a response does not mean its streaming body was transmitted.
 /// Code after the downstream await does not run if dispatch panics or is dropped.
 ///
 /// Async functions and reusable async closures accepting `&mut Request` and Next
@@ -37,7 +39,10 @@ use super::{DispatchFuture, Next};
 #[allow(async_fn_in_trait)]
 pub trait Middleware<S = ()>: 'static {
     /// Borrows the request and invokes the remainder once or returns an early response.
-    async fn handle(&self, request: &mut Request, next: Next<'_>, dependencies: &S) -> Response;
+    ///
+    /// # Errors
+    /// Returns a failure for the application's error handler.
+    async fn handle(&self, request: &mut Request, next: Next<'_>, dependencies: &S) -> Result<Response, Error>;
 }
 
 impl<F, S, R> Middleware<S> for F
@@ -46,8 +51,8 @@ where
     R: IntoResponse + 'static,
 {
     #[inline]
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Response {
-        self(request, next).await.into_response()
+    async fn handle(&self, request: &mut Request, next: Next<'_>, _: &S) -> Result<Response, Error> {
+        self(request, next).await.into_outcome()
     }
 }
 

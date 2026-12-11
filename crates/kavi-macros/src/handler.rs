@@ -206,10 +206,10 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             quote!(#next,),
         ),
     };
-    // Both kinds produce a response, so the conversion and the output type are
-    // the same.
-    let output_type = quote!(#path::http::Response);
-    let conversion = quote!(#path::http::IntoResponse::into_response);
+    // Both kinds produce a response or a framework error for the application's
+    // error handler, so the conversion and the output type are the same.
+    let output_type = quote!(::core::result::Result<#path::http::Response, #path::Error>);
+    let conversion = quote!(#path::http::IntoResponse::into_outcome);
 
     let mut call = function.sig.clone();
     call.ident = parse_quote!(call);

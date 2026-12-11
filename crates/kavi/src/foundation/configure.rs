@@ -27,7 +27,7 @@ use super::{Blueprint, Errors, blueprint::Hooks};
 /// pub struct Greeting(&'static str);
 ///
 /// #[controller]
-/// async fn home(_request: &mut Request, greeting: &Greeting) -> String {
+/// async fn home(greeting: &Greeting, _request: &mut Request) -> String {
 ///     greeting.0.to_owned()
 /// }
 ///
@@ -37,7 +37,7 @@ use super::{Blueprint, Errors, blueprint::Hooks};
 ///         services.instance(Greeting("Hello"));
 ///     })
 ///     .with_routes(|router| {
-///         router.get("/", home());
+///         router.get("/", home);
 ///     })
 ///     .prepare()
 ///     .await?;

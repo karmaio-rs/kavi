@@ -1,25 +1,82 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, BoundLifetimes, FnArg, GenericParam, ItemFn, Lifetime, ParenthesizedGenericArguments, PatType,
-    TraitBound, Type, TypeBareFn, TypeImplTrait, TypeInfer, TypeReference, parse_quote,
+    Attribute, BoundLifetimes, FnArg, GenericParam, ItemFn, Lifetime, LitStr, ParenthesizedGenericArguments, PatType,
+    Path, TraitBound, Type, TypeBareFn, TypeImplTrait, TypeInfer, TypeReference,
+    parse::Parser,
+    parse_quote,
     spanned::Spanned,
     visit::{self, Visit},
 };
 
-use crate::{attributes, generics, return_type};
+use crate::{attributes, generics};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Controller,
     Middleware,
 }
 
+impl Kind {
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Controller => "controller",
+            Self::Middleware => "middleware",
+        }
+    }
+
+    fn layout(self) -> &'static str {
+        match self {
+            Self::Controller => "a controller takes its services, then `request: &mut Request` last",
+            Self::Middleware => {
+                "middleware take their services, then `request: &mut Request, next: Next<'_>`, then their parameters as `&T`"
+            }
+        }
+    }
+}
+
+struct Options {
+    path: Path,
+    exclusive: bool,
+}
+
+fn options(args: TokenStream, kind: Kind) -> syn::Result<Options> {
+    let mut path = None;
+    let mut exclusive = false;
+    syn::meta::parser(|meta| {
+        if meta.path.is_ident("crate") {
+            if path.is_some() {
+                return Err(meta.error("crate may only be specified once"));
+            }
+            path = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+        } else if meta.path.is_ident("exclusive") && kind == Kind::Middleware {
+            if exclusive {
+                return Err(meta.error("exclusive may only be specified once"));
+            }
+            exclusive = true;
+        } else if kind == Kind::Middleware {
+            return Err(meta.error("expected `exclusive` or `crate = \"framework_alias\"`"));
+        } else {
+            return Err(meta.error("expected `crate = \"framework_alias\"`"));
+        }
+        Ok(())
+    })
+    .parse2(args)?;
+    Ok(Options {
+        path: path.unwrap_or_else(|| parse_quote!(::kavi)),
+        exclusive,
+    })
+}
+
+/// Expands a controller or middleware function into a type named after it.
+///
+/// Parameters are classified by position around `request` (and `next`):
+/// services before it, registration parameters after `next`. The function is
+/// nested, unchanged, inside the generated `handle`, which resolves the
+/// services, borrows the parameters from `self`, and converts the result.
 pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn::Result<TokenStream> {
-    let path = attributes::crate_path(args)?;
+    let Options { path, exclusive } = options(args, kind)?;
     let signature = &function.sig;
-    // The author's own return type, kept for the nested invocation.
-    let author_output = signature.output.clone();
     if signature.asyncness.is_none() {
         return Err(syn::Error::new_spanned(signature, "handler functions must be async"));
     }
@@ -41,53 +98,72 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             "handler functions cannot be variadic",
         ));
     }
-    let leading = match kind {
-        Kind::Controller => 1,
-        Kind::Middleware => 2,
-    };
-    if signature.inputs.len() < leading {
-        let message = match kind {
-            Kind::Controller => "a controller requires a mutable Request reference",
-            Kind::Middleware => "middleware requires a mutable Request reference and Next",
-        };
-        return Err(syn::Error::new_spanned(signature, message));
+    if let Some(parameter) = signature
+        .generics
+        .params
+        .iter()
+        .find(|parameter| !matches!(parameter, GenericParam::Lifetime(_)))
+    {
+        return Err(syn::Error::new_spanned(
+            parameter,
+            "handler functions cannot be generic; call a generic function from the handler instead",
+        ));
     }
 
-    for (index, argument) in signature.inputs.iter().enumerate() {
+    let mut arguments = Vec::with_capacity(signature.inputs.len());
+    for argument in &signature.inputs {
         let FnArg::Typed(argument) = argument else {
             return Err(syn::Error::new_spanned(
                 argument,
                 "apply this attribute to a function without a self parameter",
             ));
         };
-        if clone_dependency(&argument.attrs)? && index < leading {
+        arguments.push(argument);
+    }
+    let Some(request) = arguments.iter().position(|argument| is_request(&argument.ty)) else {
+        return Err(syn::Error::new_spanned(&signature.inputs, kind.layout()));
+    };
+    let parameters = match kind {
+        Kind::Controller => {
+            if let Some(argument) = arguments.get(request + 1) {
+                return Err(syn::Error::new_spanned(argument, kind.layout()));
+            }
+            request + 1
+        }
+        Kind::Middleware => {
+            if !arguments.get(request + 1).is_some_and(|argument| is_next(&argument.ty)) {
+                return Err(syn::Error::new_spanned(arguments[request], kind.layout()));
+            }
+            request + 2
+        }
+    };
+
+    for (index, argument) in arguments.iter().enumerate() {
+        let fixed = index >= request && index < parameters;
+        if index >= request && clone_dependency(&argument.attrs)? {
             return Err(syn::Error::new_spanned(
                 argument,
-                "Request and Next parameters cannot have a dependency directive",
+                "`dependency(clone)` applies to services, which come before `request`",
+            ));
+        }
+        if fixed && !attributes::configuration(&argument.attrs)?.is_empty() {
+            return Err(syn::Error::new_spanned(
+                argument,
+                "`request` and `next` cannot be conditionally compiled",
             ));
         }
     }
 
-    // Resolve one conditional parameter before generating bounds or forwarding
-    // arguments. Rust expands only the enabled branch, including when several
-    // dependencies have independent conditions.
-    for (index, argument) in signature.inputs.iter().enumerate() {
-        let FnArg::Typed(argument) = argument else {
-            continue;
-        };
+    // A conditional parameter splits the function into one expansion per
+    // branch, so each branch sees a plain signature.
+    for (index, argument) in arguments.iter().enumerate() {
         let mut attrs = argument.attrs.clone();
         let Some(condition) = attributes::take_configuration(&mut attrs)? else {
             continue;
         };
-        if index < leading {
-            return Err(syn::Error::new_spanned(
-                argument,
-                "Request and Next parameters cannot be conditionally compiled",
-            ));
-        }
         let mut enabled = function.clone();
         let FnArg::Typed(argument) = &mut enabled.sig.inputs[index] else {
-            unreachable!("matched typed parameter")
+            unreachable!("validated typed parameter")
         };
         argument.attrs = attrs;
         let mut disabled = function.clone();
@@ -98,196 +174,124 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             .enumerate()
             .filter_map(|(position, argument)| (position != index).then_some(argument))
             .collect();
-        let attribute = match kind {
-            Kind::Controller => quote!(controller),
-            Kind::Middleware => quote!(middleware),
-        };
+        let attribute = syn::Ident::new(kind.attribute(), proc_macro2::Span::call_site());
         let crate_name = path.to_token_stream().to_string();
+        let exclusive = exclusive.then(|| quote!(exclusive,));
         return Ok(quote! {
             #[cfg(#condition)]
-            #[#path::#attribute(crate = #crate_name)]
+            #[#path::dispatch::#attribute(#exclusive crate = #crate_name)]
             #enabled
 
             #[cfg(not(#condition))]
-            #[#path::#attribute(crate = #crate_name)]
+            #[#path::dispatch::#attribute(#exclusive crate = #crate_name)]
             #disabled
         });
     }
 
     let mut names = generics::Names::new(&function);
     let name = signature.ident.clone();
-    let encoded_name = name
+    let encoded = name
         .to_string()
         .bytes()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let request = names.fresh(&format!("__kavi_f{encoded_name}_request"));
-    let dependencies = names.fresh(&format!("__kavi_f{encoded_name}_dependencies"));
-    let injector = names.fresh(&format!("__kavi_f{encoded_name}_injector"));
-    let next = names.fresh(&format!("__kavi_f{encoded_name}_next"));
-    let invoke_name = names.fresh(&format!("__kavi_f{encoded_name}_call"));
-    let adapter = names.fresh(&format!("__KaviHandlerF{encoded_name}"));
-    let (retained, call_generics) = generics::split(&signature.generics)?;
-    let type_parameters: Vec<syn::Ident> = retained
-        .type_params()
-        .map(|parameter| parameter.ident.clone())
-        .collect();
-    let parameter_names: Vec<String> = type_parameters.iter().map(|parameter| parameter.to_string()).collect();
-    let response_type = return_type::bound(&signature.output, &parameter_names);
+    let request_name = names.fresh(&format!("__kavi_f{encoded}_request"));
+    let next_name = names.fresh(&format!("__kavi_f{encoded}_next"));
+    let dependencies = names.fresh(&format!("__kavi_f{encoded}_dependencies"));
+    let injector = names.fresh(&format!("__kavi_f{encoded}_injector"));
+
     let mut requirements = Vec::new();
-    let mut clone_bounds = Vec::new();
     let mut resolutions = Vec::new();
-    let mut arguments = Vec::new();
-    for (index, argument) in signature.inputs.iter().enumerate() {
-        let FnArg::Typed(argument) = argument else {
-            return Err(syn::Error::new_spanned(
-                argument,
-                "apply this attribute to a function without a self parameter",
-            ));
-        };
-        if index < leading {
-            continue;
-        }
+    let mut services = Vec::new();
+    for argument in &arguments[..request] {
         let clone = clone_dependency(&argument.attrs)?;
         let ty = dependency_type(argument, clone)?;
         let position = requirements.len();
-        let resolved = names.fresh(&format!("__kavi_f{encoded_name}_service_{position}"));
+        let resolved = names.fresh(&format!("__kavi_f{encoded}_service_{position}"));
         requirements.push(quote_spanned!(ty.span()=> #path::services::Requirement::of::<#ty>()));
-        resolutions.push(quote_spanned!(ty.span()=>
-            let #resolved = #injector.get::<#ty>(#position).await?;
-        ));
-        if clone {
-            clone_bounds.push(quote_spanned!(ty.span()=> #ty: ::core::clone::Clone));
-            arguments.push(quote_spanned!(ty.span()=> ::core::clone::Clone::clone(&*#resolved)));
+        resolutions.push(quote_spanned!(ty.span()=> let #resolved = #injector.get::<#ty>(#position).await?;));
+        services.push(if clone {
+            quote_spanned!(ty.span()=> <#ty as ::core::clone::Clone>::clone(&*#resolved))
         } else {
-            arguments.push(quote_spanned!(ty.span()=> &*#resolved));
-        }
+            quote_spanned!(ty.span()=> &*#resolved)
+        });
     }
 
     let visibility = function.vis.clone();
+    let mut fields = Vec::new();
+    let mut borrowed = Vec::new();
+    for (index, argument) in arguments[parameters..].iter().enumerate() {
+        let Type::Reference(reference) = ungroup_type(&argument.ty) else {
+            return Err(syn::Error::new_spanned(
+                &argument.ty,
+                "middleware parameters are borrowed from the registered middleware; take them as `&T`",
+            ));
+        };
+        if reference.mutability.is_some() {
+            return Err(syn::Error::new_spanned(
+                reference,
+                "middleware parameters cannot be mutable references",
+            ));
+        }
+        let ty = &reference.elem;
+        let mut validation = DependencyType::default();
+        validation.visit_type(ty);
+        if let Some(error) = validation.error {
+            return Err(error);
+        }
+        fields.push(quote_spanned!(ty.span()=> #[doc(hidden)] #visibility #ty));
+        let index = syn::Index::from(index);
+        borrowed.push(quote!(&self.#index));
+    }
+
     let configuration = attributes::configuration(&function.attrs)?;
     let public_attributes = attributes::take_matching(&mut function.attrs, &["doc", "deprecated"])?;
     let lint_attributes = attributes::take_matching(&mut function.attrs.clone(), &["allow", "warn", "deny", "forbid"])?;
     for argument in &mut function.sig.inputs {
         let FnArg::Typed(argument) = argument else {
-            unreachable!("validated function parameter")
+            unreachable!("validated typed parameter")
         };
         argument
             .attrs
             .retain(|attribute| !attribute.path().is_ident("dependency"));
     }
-    let (handler_trait, continuation, call_continuation) = match kind {
+    function.vis = syn::Visibility::Inherited;
+
+    let definition = if fields.is_empty() {
+        quote! {
+            #[derive(::core::clone::Clone, ::core::marker::Copy, ::core::fmt::Debug, ::core::default::Default)]
+            #visibility struct #name;
+        }
+    } else {
+        quote!(#visibility struct #name(#(#fields),*);)
+    };
+    let (handler_trait, next_parameter, next_argument) = match kind {
         Kind::Controller => (quote!(Controller), quote!(), quote!()),
         Kind::Middleware => (
             quote!(Middleware),
-            quote!(#next: #path::dispatch::Next<'_>,),
-            quote!(#next,),
+            quote!(#next_name: #path::dispatch::Next<'_>,),
+            quote!(#next_name,),
         ),
     };
-    // Both kinds produce a response or a framework error for the application's
-    // error handler, so the conversion and the output type are the same.
-    let output_type = quote!(::core::result::Result<#path::http::Response, #path::Error>);
-    let conversion = quote!(#path::http::IntoResponse::into_outcome);
-
-    let mut call = function.sig.clone();
-    call.ident = parse_quote!(call);
-    call.generics = call_generics;
-    let mut parameters = Vec::new();
-    for (index, argument) in call.inputs.iter_mut().enumerate() {
-        let FnArg::Typed(argument) = argument else {
-            unreachable!("validated function parameter")
-        };
-        let parameter = names.fresh(&format!("__kavi_f{encoded_name}_argument_{index}"));
-        argument.pat = parse_quote!(#parameter);
-        parameters.push(parameter);
-    }
-    call.inputs.insert(0, parse_quote!(&self));
-    let mut invoke = call.clone();
-    invoke.ident = invoke_name.clone();
-    // The nested function keeps the author's own return type; the conversion
-    // happens at the call sites.
-    invoke.output = author_output;
-    call.output = parse_quote!(-> #output_type);
-    function.vis = syn::Visibility::Inherited;
-
-    let forwarded = retained
-        .params
-        .iter()
-        .map(|parameter| match parameter {
-            GenericParam::Type(parameter) => &parameter.ident,
-            GenericParam::Const(parameter) => &parameter.ident,
-            GenericParam::Lifetime(_) => unreachable!("only retained parameters"),
-        })
-        .collect::<Vec<_>>();
-    let turbofish = (!forwarded.is_empty()).then(|| quote!(::<#(#forwarded),*>));
-    let (_impl_generics, type_generics, where_clause) = retained.split_for_impl();
-    let mut bound_generics = retained.clone();
-    for parameter in &type_parameters {
-        bound_generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#parameter: 'static));
-    }
-    for bound in clone_bounds {
-        bound_generics.make_where_clause().predicates.push(syn::parse2(bound)?);
-    }
-    if let Some(ty) = &response_type {
-        bound_generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#ty: #path::http::IntoResponse));
-    }
-    let (bound_impl_generics, _, bound_where_clause) = bound_generics.split_for_impl();
-
-    // The direct-call method performs the same conversion, so it needs the
-    // same response bound even though it resolves no services.
-    let mut call_generics = retained.clone();
-    if let Some(ty) = &response_type {
-        call_generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#ty: #path::http::IntoResponse));
-    }
-    let (call_impl_generics, _, call_where_clause) = call_generics.split_for_impl();
+    let exclusive = exclusive.then(|| {
+        quote!(
+            const EXCLUSIVE: bool = true;
+        )
+    });
 
     Ok(quote! {
         #(#configuration)*
         #(#lint_attributes)*
-        #[doc(hidden)]
-        #visibility struct #adapter #retained #where_clause {
-            _private: ::core::marker::PhantomData<fn() -> (#(*const #type_parameters,)*)>,
-        }
+        #(#public_attributes)*
+        #[allow(non_camel_case_types)]
+        #definition
 
         #(#configuration)*
         #(#lint_attributes)*
-        #(#public_attributes)*
-        #[inline]
-        #[must_use]
-        #visibility const fn #name #retained () -> #adapter #type_generics #where_clause {
-            #adapter { _private: ::core::marker::PhantomData }
-        }
-
-        #(#configuration)*
-        impl #call_impl_generics #adapter #type_generics #call_where_clause {
-            #(#lint_attributes)*
-            #(#public_attributes)*
-            #visibility #call {
-                #conversion(self.#invoke_name(#(#parameters),*).await)
-            }
-
-            #invoke {
-                // Preserve the original function's parameter patterns and attributes.
-                #function
-                #name #turbofish (#(#parameters),*).await
-            }
-        }
-
-        #(#configuration)*
         #[automatically_derived]
-        impl #bound_impl_generics #path::dispatch::#handler_trait for #adapter #type_generics
-            #bound_where_clause
-        {
+        impl #path::dispatch::#handler_trait for #name {
             const REQUIREMENTS: &'static [#path::services::Requirement] = &[#(#requirements),*];
+            #exclusive
 
             #[inline]
             fn name(&self) -> &'static str {
@@ -296,16 +300,29 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
 
             async fn handle(
                 &self,
-                #request: &mut #path::http::Request,
-                #continuation
+                #request_name: &mut #path::http::Request,
+                #next_parameter
                 #dependencies: #path::services::Dependencies<'_>,
-            ) -> #output_type {
-                let #injector = #dependencies.injector(#request);
+            ) -> ::core::result::Result<#path::http::Response, #path::Error> {
+                #function
+
+                let #injector = #dependencies.injector(#request_name);
                 #(#resolutions)*
-                #conversion(self.#invoke_name(#request, #call_continuation #(#arguments),*).await)
+                #path::http::IntoResponse::into_outcome(
+                    #name(#(#services,)* #request_name, #next_argument #(#borrowed),*).await
+                )
             }
         }
     })
+}
+
+/// Whether a parameter is the request: the only mutable reference a handler takes.
+fn is_request(ty: &Type) -> bool {
+    matches!(ungroup_type(ty), Type::Reference(reference) if reference.mutability.is_some())
+}
+
+fn is_next(ty: &Type) -> bool {
+    matches!(ungroup_type(ty), Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Next"))
 }
 
 /// Returns the service type a parameter resolves: `T` for `&T`, or the owned
@@ -373,9 +390,6 @@ pub(super) fn clone_dependency(attrs: &[Attribute]) -> syn::Result<bool> {
             if !meta.path.is_ident("clone") {
                 return Err(meta.error("expected `clone`"));
             }
-            if clone {
-                return Err(meta.error("clone may only be specified once"));
-            }
             clone = true;
             Ok(())
         })?;
@@ -386,7 +400,7 @@ pub(super) fn clone_dependency(attrs: &[Attribute]) -> syn::Result<bool> {
     Ok(clone)
 }
 
-/// Checks service types before they are copied into requirement lists outside the function.
+/// Checks types copied out of the function, into requirement lists and fields.
 #[derive(Default)]
 pub(super) struct DependencyType {
     pub(super) error: Option<syn::Error>,
@@ -399,11 +413,9 @@ impl DependencyType {
         let previous = self.lifetimes.len();
         if let Some(lifetimes) = lifetimes {
             self.lifetimes
-                .extend(lifetimes.lifetimes.iter().filter_map(|parameter| {
-                    let GenericParam::Lifetime(parameter) = parameter else {
-                        return None;
-                    };
-                    Some(parameter.lifetime.ident.to_string())
+                .extend(lifetimes.lifetimes.iter().filter_map(|parameter| match parameter {
+                    GenericParam::Lifetime(parameter) => Some(parameter.lifetime.ident.to_string()),
+                    _ => None,
                 }));
         }
         previous
@@ -418,25 +430,16 @@ impl DependencyType {
 
 impl<'a> Visit<'a> for DependencyType {
     fn visit_type_impl_trait(&mut self, ty: &'a TypeImplTrait) {
-        self.reject(
-            ty,
-            "services require a concrete type; use a named type or dyn Trait instead of impl Trait",
-        );
+        self.reject(ty, "use a named type or dyn Trait instead of impl Trait");
     }
 
     fn visit_type_infer(&mut self, ty: &'a TypeInfer) {
-        self.reject(
-            ty,
-            "service types cannot contain inferred types; specify a concrete type",
-        );
+        self.reject(ty, "inferred types aren't allowed here; specify a concrete type");
     }
 
     fn visit_lifetime(&mut self, lifetime: &'a Lifetime) {
         if lifetime.ident != "static" && !self.lifetimes.iter().any(|name| lifetime.ident == name) {
-            self.reject(
-                lifetime,
-                "service types cannot contain inferred or unbound lifetimes; use 'static or a higher-ranked bound",
-            );
+            self.reject(lifetime, "use 'static or a higher-ranked lifetime here");
         }
     }
 
@@ -444,7 +447,7 @@ impl<'a> Visit<'a> for DependencyType {
         if ty.lifetime.is_none() && self.elision == 0 {
             self.reject(
                 ty,
-                "references inside service types require an explicit 'static or higher-ranked lifetime",
+                "nested references require an explicit 'static or higher-ranked lifetime",
             );
         }
         visit::visit_type_reference(self, ty);

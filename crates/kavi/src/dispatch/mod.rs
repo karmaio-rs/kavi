@@ -1,26 +1,29 @@
 //! Controllers and middleware borrowing application-owned requests.
 //!
-//! A Controller handles `&mut Request` and returns a response or a framework
-//! [`Error`]. Handler adapters accept any response-convertible value, including
-//! `Result<T, E>` when both branches implement [`crate::http::IntoResponse`].
-//! A returned [`Error`] reaches the application's [`crate::ErrorHandler`], which
-//! reports and renders it before the response returns to middleware.
+//! Write both as async functions. [`macro@controller`] and [`macro@middleware`]
+//! turn each into a type named after the function, so the name is what you
+//! register and what identifies the handler:
 //!
-//! Middleware can modify the request before lending it to [`Next::run`], then
-//! inspect the request and concrete response afterward. Early responses and
-//! returned errors skip the remaining chain. [`crate::Application`] also contains
-//! panics and passes them to the same error handler.
+//! ```rust,ignore
+//! #[controller]
+//! async fn show(posts: &PostRepository, request: &mut Request) -> Result<JsonResponse<Post>, Error> { todo!() }
 //!
-//! Request data remains on the request; Next stores only the remaining call
-//! structure. Services come from the worker's [`crate::services::Services`]:
-//! each handler declares the services it needs as
-//! [`Controller::REQUIREMENTS`] or [`Middleware::REQUIREMENTS`], the
-//! application checks them when it is built, and every call resolves them
-//! through precomputed keys. Calls can borrow the request, handler, and
-//! services across await points without Send or Sync requirements.
+//! #[middleware]
+//! async fn ensure_role(auth: &Auth, request: &mut Request, next: Next<'_>, role: &Role) -> Result<Response, Error> { todo!() }
 //!
-//! Use [`macro@controller`] and [`macro@middleware`] to declare borrowed or
-//! explicitly cloned services as function parameters.
+//! router.get("/posts/{id}", show).middleware(ensure_role(Role::Admin));
+//! ```
+//!
+//! Parameters are classified by position: services come before the request,
+//! and a middleware's registration parameters come after `next`. Services are
+//! checked against the registry when the application is built and resolved for
+//! each call; parameters are borrowed from the registered middleware.
+//!
+//! A returned [`Error`] reaches the application's [`crate::ErrorHandler`],
+//! which reports and renders it before the response returns to middleware.
+//! [`crate::Application`] also contains panics and passes them to the same
+//! handler. Calls can borrow the request, handler, and services across await
+//! points without Send or Sync requirements.
 
 mod binding;
 mod controller;

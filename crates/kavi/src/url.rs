@@ -18,7 +18,7 @@
 //!
 //! impl Post {
 //!     fn url(&self) -> Result<Uri, Error> {
-//!         kavi::url::route(show(), &[("id", &self.id.to_string())])
+//!         kavi::url::route(show, &[("id", &self.id.to_string())])
 //!     }
 //! }
 //! ```
@@ -27,8 +27,8 @@ use crate::{Error, context, dispatch::Controller, http::Uri};
 
 /// Generates the path of the route `controller` is registered on.
 ///
-/// The controller identifies its route by type, so pass the same factory
-/// call that registered it, such as `show()`. `params` binds each capture.
+/// The controller identifies its route by type, so pass the name it was
+/// registered with, such as `posts::show`. `params` binds each capture.
 ///
 /// # Errors
 /// Returns an error outside every unit of work, when the controller isn't

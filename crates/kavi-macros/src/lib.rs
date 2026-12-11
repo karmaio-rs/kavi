@@ -10,7 +10,6 @@ mod generics;
 mod handler;
 mod http_status;
 mod provider;
-mod return_type;
 mod section;
 mod service;
 mod typed_path;
@@ -93,62 +92,35 @@ pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Generates a controller from a free async function, resolving its services for each call.
+/// Turns an async function into a controller type of the same name.
 ///
-/// The first parameter is a mutable Request reference; subsequent parameters are
-/// shared references to registered services, or owned services annotated with
-/// `#[dependency(clone)]`, such as `Rc<T>` for a singleton or `Arc<T>` for a
-/// shared service. Each owned binding requires `Clone` and clones the resolved
-/// value once per invocation. Mutable service references and cloning borrowed
-/// parameters are rejected. The function must return a response or a value
-/// implementing `IntoResponse`, including `Result<T, E>` when both branches
-/// implement it. A returned `kavi::Error` reaches the application's error
-/// handler, so `?` works on any standard error. The original name becomes a
-/// zero-argument factory returning a zero-sized controller: register it with
-/// `router.get(path, show())`. The returned controller's `call` method accepts
-/// the original arguments for direct invocation as
-/// `show().call(request, &service).await`, returning `Result<Response, Error>`
-/// without involving an error handler. Calling the factory does not execute
-/// the handler or allocate.
+/// Parameters are classified by position. Services come first: `&T` borrows a
+/// registered service, and `#[dependency(clone)] value: T` takes an owned
+/// handle, such as `Rc<T>` for a singleton or `Arc<T>` for a shared service.
+/// The request comes last, as `request: &mut Request`.
 ///
-/// The service parameters become the controller's `REQUIREMENTS`, which the
-/// application checks against the registered services when it is built, with
-/// the route's source location. A failing lazy or scoped factory reaches the
-/// error handler. Services are never stored in the request. Direct `call`
-/// invocations receive services from the caller. The adapter's generated type
-/// name is an implementation detail; use the factory rather than naming or
-/// constructing that type.
+/// ```rust,ignore
+/// #[controller]
+/// pub async fn show(posts: &PostRepository, request: &mut Request) -> Result<JsonResponse<Post>, Error> { todo!() }
 ///
-/// A returned response may be any value that converts into one, such as a
-/// `String`, a `StatusCode`, or a `response::JsonResponse` value. A returned
-/// `Result<T, E>` separates the selected branch through `IntoResponse::into_outcome`
-/// before returning to middleware.
+/// router.get("/posts/{id}", posts::show);
+/// ```
 ///
-/// Type and const parameters belong to the factory and adapter; select them with
-/// the factory's turbofish when they cannot be inferred. Borrow lifetimes belong
-/// to `call`, which preserves lifetime-outlives bounds. Type and const declaration
-/// bounds, and type-directed predicates, cannot depend on these free borrow
-/// lifetimes; explicitly higher-ranked predicates are supported. Retained type
-/// parameters must be `'static` when the adapter is registered. No `Send`, `Sync`,
-/// or implicit `Clone` bounds are imposed.
-/// Generic parameters cannot be conditionally removed; conditionally compile the
-/// entire function instead.
+/// The function becomes a unit struct named after it, so its name is both the
+/// value you register and the type that identifies the route, as in
+/// `kavi::url::route(posts::show, ..)`. The function itself is nested,
+/// unchanged, inside the generated `Controller::handle`.
 ///
-/// Service parameters support `cfg` and `cfg_attr`; the Request parameter must
-/// always be present. Disabled services are omitted from both resolution and `call`.
-/// The clone directive itself must be unconditional; conditional directives
-/// inside `cfg_attr` are rejected.
-/// Service types must be concrete. `impl Trait`, inferred types, and inferred
-/// lifetimes within service types are rejected; nested references require
-/// explicit lifetimes, except where Rust permits higher-ranked function elision.
-/// A service's outer shared reference may use a named call-borrow lifetime;
-/// the service type cannot contain that free lifetime.
-/// Documentation and deprecation attributes, including through `cfg_attr`, apply
-/// to the public factory and `call` method. Lint levels also apply to those public
-/// functions; `expect` and other behavior attributes remain on the original
-/// nested function. Its body retains the original parameter patterns, generics,
-/// lexical module, and bare recursive calls. Function availability propagates to
-/// every generated item, including through nested `cfg_attr`.
+/// The return value converts through `IntoResponse`, including `Result<T, E>`
+/// when both branches do; a returned `kavi::Error` reaches the application's
+/// error handler, so `?` works on any standard error. The services become the
+/// controller's requirements, which the application checks against the
+/// registered services when it is built.
+///
+/// Handlers can't be generic; lifetime parameters are allowed. Service
+/// parameters may be conditionally compiled. Service types must be concrete:
+/// `impl Trait`, inferred types, and unbound lifetimes are rejected.
+/// Documentation, deprecation, and lint attributes apply to the generated type.
 /// `#[controller(crate = "framework_alias")]` supports a renamed Kavi crate.
 #[proc_macro_attribute]
 pub fn controller(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -161,16 +133,34 @@ pub fn controller(args: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Generates middleware from a free async function, resolving its services for each call.
+/// Turns an async function into a middleware type of the same name.
 ///
-/// Parameters begin with a mutable Request reference and a consuming Next,
-/// followed by shared references or explicitly cloned owned services.
-/// The return contract, requirement checks, generic support, generated factory,
-/// and `call` method match [`controller`]. Register the returned
-/// middleware with `router.middleware(authenticate())`. Services may remain
-/// borrowed across downstream execution. Service parameters may be conditionally compiled;
-/// Request and Next must always be present. `#[middleware(crate = "framework_alias")]`
-/// supports a renamed Kavi crate.
+/// Parameters are classified by position around `request: &mut Request,
+/// next: Next<'_>`: services come before them, as for [`macro@controller`],
+/// and registration parameters come after them, each taken as `&T`.
+///
+/// ```rust,ignore
+/// #[middleware]
+/// pub async fn ensure_role(auth: &Auth, request: &mut Request, next: Next<'_>, role: &Role) -> Result<Response, Error> {
+///     auth.require(request, role).await?;
+///     Ok(next.run(request).await)
+/// }
+///
+/// route.middleware(ensure_role(Role::Admin));
+/// ```
+///
+/// Without parameters the function becomes a unit struct, registered by name.
+/// With parameters it becomes a tuple struct whose fields hold them, so its
+/// constructor is the registration call. Each call borrows the parameters
+/// from the registered middleware; they need not be `Clone`. Either way the
+/// name is also the type that identifies the middleware, as in
+/// `stack.remove::<ensure_role>()`.
+///
+/// `#[middleware(exclusive)]` keeps only the instance closest to the route
+/// when a chain contains several, so a route's limit replaces a global one.
+/// The return contract, requirement checks, and other rules match
+/// [`macro@controller`]. `#[middleware(crate = "framework_alias")]` supports a
+/// renamed Kavi crate.
 #[proc_macro_attribute]
 pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
     handler::expand(

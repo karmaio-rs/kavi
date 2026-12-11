@@ -1,5 +1,3 @@
-use std::ops::AsyncFn;
-
 use crate::{
     Error,
     http::{IntoResponse, Request, Response},
@@ -10,17 +8,9 @@ use super::DispatchFuture;
 
 /// Handles a borrowed request, resolving the services it declares.
 ///
-/// The application retains ownership of the request throughout dispatch. A
-/// controller may read or modify its head and consume its body through
-/// [`crate::http::RequestExt`]. It returns an owned response whose body may
-/// outlive dispatch; that body cannot borrow the request. Alternatively, it
-/// returns an [`Error`], which the application's [`crate::ErrorHandler`]
-/// reports and renders before the response returns through middleware.
-///
-/// A handler may return any [`IntoResponse`] value, including `Result<T, E>`
-/// when both branches implement that trait. The adapter separates the selected
-/// branch with [`IntoResponse::into_outcome`], so `?` on any standard error
-/// reaches the error handler.
+/// Write controllers as functions with [`macro@crate::controller`], which
+/// implements this trait for a unit struct named after the function. That name
+/// is what you register and what identifies the route:
 ///
 /// ```rust
 /// use kavi::{Error, controller};
@@ -31,25 +21,28 @@ use super::DispatchFuture;
 ///     let id = request.param::<u64>("id")?;
 ///     Ok(JsonResponse(id))
 /// }
+///
+/// let mut router = kavi::routing::Router::new();
+/// router.get("/posts/{id}", show);
 /// ```
 ///
-/// The [`crate::controller`] macro turns the function's service parameters
-/// into [`Self::REQUIREMENTS`], which the application checks against the
-/// registered services before it serves anything. Each call then resolves them
-/// from the worker's registry and lends them to the function across await
-/// points. `#[dependency(clone)]` acquires an owned handle instead.
+/// The application owns the request throughout dispatch. A controller may read
+/// or modify its head and consume its body through [`crate::http::RequestExt`],
+/// and returns an owned response, or an [`Error`] that the application's
+/// [`crate::ErrorHandler`] reports and renders before it returns through
+/// middleware. Calls can borrow the controller, request, and services across
+/// await points without Send or Sync requirements.
 ///
-/// Async functions and reusable async closures accepting `&mut Request` and
-/// returning an [`IntoResponse`] implement this trait automatically and need
-/// no services. Controllers own their captures or borrow them for `'static`;
-/// call futures may borrow the controller, request, and services. Neither
-/// needs to be Send or Sync.
+/// Async closures accepting `&mut Request` and returning an [`IntoResponse`]
+/// also implement this trait, for quick routes that need no services. They
+/// have no name to link to.
 #[allow(async_fn_in_trait)]
 pub trait Controller: 'static {
     /// The services [`Self::handle`] resolves, in the order it resolves them.
     ///
     /// The application checks them when it is built, so a missing service is
     /// reported with the route's source location before anything is served.
+    #[doc(hidden)]
     const REQUIREMENTS: &'static [Requirement] = &[];
 
     /// Names the controller in diagnostics.
@@ -59,11 +52,9 @@ pub trait Controller: 'static {
 
     /// Handles the request and returns a complete response or a failure to render.
     ///
-    /// Resolve the services listed in [`Self::REQUIREMENTS`] through
-    /// [`Dependencies::injector`], by their position in that list.
-    ///
     /// # Errors
     /// Returns a failure for the application's error handler.
+    #[doc(hidden)]
     async fn handle(&self, request: &mut Request, dependencies: Dependencies<'_>) -> Result<Response, Error>;
 }
 

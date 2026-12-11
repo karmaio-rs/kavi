@@ -90,8 +90,8 @@ impl RoutingTable {
 
     /// Generates a path to the route a controller is registered on.
     ///
-    /// The controller identifies its route by type, so `path_to(&show(), ..)`
-    /// links to wherever `show()` was registered, under every group prefix.
+    /// The controller identifies its route by type, so `path_to(&show, ..)`
+    /// links to wherever `show` was registered, under every group prefix.
     /// Implicit HEAD and the root fallback are not linkable this way.
     ///
     /// # Errors

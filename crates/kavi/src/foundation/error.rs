@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, fmt, io, panic::Location};
+use std::{error::Error as StdError, fmt, io, panic::Location, rc::Rc};
 
 use http::{
     HeaderName, HeaderValue, StatusCode,
@@ -46,11 +46,15 @@ use crate::http::extract::TypedHeaderError;
 /// conversion would otherwise include a conversion from `Error` into itself.
 /// Inspect its causes with [`Self::source`] and [`Self::chain`]. Sources need
 /// not be `Send` or `Sync`, matching Karmaio's local execution model.
+///
+/// Cloning is cheap: the clone shares the source with the original, so both
+/// report the same cause and match the same status mappings.
+#[derive(Clone)]
 pub struct Error {
     status: Status,
     /// A client-facing message. It is rendered for every status.
     message: Option<Box<str>>,
-    source: Option<Box<dyn StdError + 'static>>,
+    source: Option<Rc<dyn StdError + 'static>>,
     headers: Box<http::HeaderMap>,
     /// Developer-facing descriptions, oldest first.
     context: Vec<Box<str>>,
@@ -76,7 +80,7 @@ struct ErrorBody<'a> {
 
 impl Error {
     #[track_caller]
-    fn new(status: Status, message: Option<Box<str>>, source: Option<Box<dyn StdError + 'static>>) -> Self {
+    fn new(status: Status, message: Option<Box<str>>, source: Option<Rc<dyn StdError + 'static>>) -> Self {
         Self {
             status,
             message,
@@ -120,7 +124,7 @@ impl Error {
     #[inline]
     #[track_caller]
     pub fn with_status<E: StdError + 'static>(status: StatusCode, source: E) -> Self {
-        Self::new(Status::Given(status), None, Some(Box::new(source)))
+        Self::new(Status::Given(status), None, Some(Rc::new(source)))
     }
 
     /// Retains a typed source and a client-facing message.
@@ -130,7 +134,7 @@ impl Error {
         Self::new(
             Status::Given(status),
             Some(message.into().into_boxed_str()),
-            Some(Box::new(source)),
+            Some(Rc::new(source)),
         )
     }
 
@@ -399,7 +403,7 @@ impl<E: StdError + 'static> From<E> for Error {
     #[track_caller]
     fn from(source: E) -> Self {
         let status = framework_status(&source).map_or(Status::Unresolved, Status::Inferred);
-        Self::new(status, None, Some(Box::new(source)))
+        Self::new(status, None, Some(Rc::new(source)))
     }
 }
 

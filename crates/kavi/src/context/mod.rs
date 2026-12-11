@@ -1,0 +1,321 @@
+//! The ambient context of the unit of work running on this worker.
+//!
+//! Every unit of work runs inside a [`Context`]: each request, each provider's
+//! `boot` hook, the application's `booted` hook, and every future passed to
+//! [`crate::Application::scope`]. The application installs the context around
+//! each poll of that work, so code anywhere below it, such as an extractor, a
+//! model method, or a helper, reaches it through [`current`] without a new
+//! parameter. A streaming response body keeps the request's context installed
+//! while it is polled, and [`crate::task::spawn_local`] carries it into
+//! spawned tasks.
+//!
+//! A context holds typed values for its unit of work ([`Context::insert`]),
+//! memoized computations ([`Context::once`]), named serializable [`Values`],
+//! and, for a request, a description of that request ([`Context::request`]).
+//! It lives as long as its work: until the response body finishes for a
+//! request, and until the last spawned task carrying it ends.
+//!
+//! ```rust
+//! use kavi::{Error, controller, context};
+//! use kavi::http::{Request, RequestExt};
+//!
+//! struct Tenant(String);
+//!
+//! #[controller]
+//! async fn dashboard(request: &mut Request) -> Result<String, Error> {
+//!     let cx = context::current()?;
+//!     let host = request.authority().map_or("", |authority| authority.host());
+//!     cx.insert(Tenant(host.to_owned()));
+//!     let tenant = cx.get::<Tenant>().expect("inserted above");
+//!     Ok(format!("Welcome to {}", tenant.0))
+//! }
+//! ```
+//!
+//! A context never leaves its worker. It needs neither `Send` nor `Sync`, and
+//! neither do the values it holds.
+
+mod memo;
+mod scope;
+mod values;
+
+use std::{
+    any::{Any, TypeId},
+    cell::RefCell,
+    collections::HashMap,
+    fmt,
+    hash::Hash,
+    rc::Rc,
+};
+
+use crate::{
+    Error,
+    foundation::AppParts,
+    http::{Method, Uri},
+};
+
+use memo::{Memo, MemoCell, MemoKey};
+
+pub(crate) use scope::{installed, within};
+pub use values::Values;
+
+/// The state of one unit of work: a request, a boot hook, or a scope.
+///
+/// Obtain the current context with [`current`]. Values inserted into it are
+/// visible to everything else running in the same unit of work, including
+/// spawned tasks that carry it, and are dropped with the context.
+pub struct Context {
+    app: Rc<AppParts>,
+    request: Option<RequestInfo>,
+    slots: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
+    memos: RefCell<HashMap<MemoKey, MemoCell>>,
+    values: RefCell<Values>,
+}
+
+/// A description of the request a context belongs to.
+///
+/// It is captured when the request enters the application, before any
+/// middleware runs, so it describes the request as the client sent it.
+#[derive(Clone, Debug)]
+pub struct RequestInfo {
+    method: Method,
+    uri: Uri,
+}
+
+impl RequestInfo {
+    pub(crate) fn new(method: Method, uri: Uri) -> Self {
+        Self { method, uri }
+    }
+
+    /// Returns the request method.
+    #[inline]
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// Returns the request target as the client sent it.
+    #[inline]
+    pub fn uri(&self) -> &Uri {
+        &self.uri
+    }
+}
+
+/// No context is installed on this worker for the current poll.
+///
+/// Code reaches this only when it runs outside every unit of work: before the
+/// application is built, in a task spawned with Karmaio's own `spawn_local`
+/// instead of [`crate::task::spawn_local`], or on another thread.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no Kavi context is active; run this inside a request, a boot hook, or `Application::scope`, and spawn tasks with `kavi::task::spawn_local`"
+)]
+pub struct NoContext;
+
+/// Returns the context of the unit of work currently being polled.
+///
+/// # Errors
+/// Returns an internal [`Error`] with a [`NoContext`] source outside every
+/// unit of work.
+#[track_caller]
+pub fn current() -> Result<Rc<Context>, Error> {
+    scope::installed().ok_or_else(|| Error::internal(NoContext))
+}
+
+impl Context {
+    /// Creates the context of one unit of work.
+    pub(crate) fn new(app: Rc<AppParts>, request: Option<RequestInfo>) -> Rc<Self> {
+        Rc::new(Self {
+            app,
+            request,
+            slots: RefCell::default(),
+            memos: RefCell::default(),
+            values: RefCell::default(),
+        })
+    }
+
+    /// Returns the worker's application parts this unit of work runs against.
+    #[inline]
+    pub(crate) fn app(&self) -> &AppParts {
+        &self.app
+    }
+
+    /// Returns the request this context belongs to, or `None` outside requests.
+    #[inline]
+    pub fn request(&self) -> Option<&RequestInfo> {
+        self.request.as_ref()
+    }
+
+    /// Returns whether this context belongs to a request.
+    #[inline]
+    pub fn is_request(&self) -> bool {
+        self.request.is_some()
+    }
+
+    /// Stores a typed value for this unit of work and returns the value it replaces.
+    ///
+    /// Values are identified by their type. Use a newtype to store several
+    /// values of the same underlying type.
+    pub fn insert<T: 'static>(&self, value: T) -> Option<Rc<T>> {
+        let previous = self.slots.borrow_mut().insert(TypeId::of::<T>(), Rc::new(value));
+        previous.and_then(downcast)
+    }
+
+    /// Returns the stored value of type `T`.
+    pub fn get<T: 'static>(&self) -> Option<Rc<T>> {
+        self.slots.borrow().get(&TypeId::of::<T>()).cloned().and_then(downcast)
+    }
+
+    /// Returns the stored value of type `T`, storing the result of `init` first if there is none.
+    ///
+    /// `init` runs without the context borrowed, so it may read or insert
+    /// other values. If it inserts a `T` itself, that value is replaced.
+    pub fn get_or_insert_with<T: 'static>(&self, init: impl FnOnce() -> T) -> Rc<T> {
+        if let Some(value) = self.get::<T>() {
+            return value;
+        }
+        let value = Rc::new(init());
+        self.slots
+            .borrow_mut()
+            .insert(TypeId::of::<T>(), Rc::clone(&value) as Rc<dyn Any>);
+        value
+    }
+
+    /// Returns whether a value of type `T` is stored.
+    pub fn contains<T: 'static>(&self) -> bool {
+        self.slots.borrow().contains_key(&TypeId::of::<T>())
+    }
+
+    /// Removes and returns the stored value of type `T`.
+    ///
+    /// Callers that obtained the value earlier keep their `Rc`.
+    pub fn remove<T: 'static>(&self) -> Option<Rc<T>> {
+        self.slots.borrow_mut().remove(&TypeId::of::<T>()).and_then(downcast)
+    }
+
+    /// Computes a value of type `T` once for this unit of work.
+    ///
+    /// The first caller runs `init`; callers arriving while it runs wait for
+    /// it and share its result, and later callers receive the stored result
+    /// immediately. No lock is involved: the waiting happens on the worker.
+    /// A failure is remembered too, so every caller sees the same error. If
+    /// the running computation is dropped or panics, the next waiting caller
+    /// starts it again.
+    ///
+    /// ```rust
+    /// # use kavi::{Error, context};
+    /// # struct User;
+    /// # async fn find_user() -> Result<User, Error> { Ok(User) }
+    /// # async fn example() -> Result<(), Error> {
+    /// let user = context::current()?.once::<User, _>(async || find_user().await).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns a clone of the failure `init` returned, for every caller.
+    pub async fn once<T: 'static, E: Into<Error>>(
+        &self,
+        init: impl AsyncFnOnce() -> Result<T, E>,
+    ) -> Result<Rc<T>, Error> {
+        self.memoize::<T, E>(MemoKey::new::<T>(), init).await
+    }
+
+    /// Computes a value of type `T` once for each distinct `key` in this unit of work.
+    ///
+    /// Keys are compared by value. Waiting, sharing, and failure behave as in
+    /// [`Self::once`].
+    ///
+    /// # Errors
+    /// Returns a clone of the failure `init` returned for this key, for every caller.
+    pub async fn once_for<T: 'static, E: Into<Error>, K: Hash + Eq + 'static>(
+        &self,
+        key: K,
+        init: impl AsyncFnOnce() -> Result<T, E>,
+    ) -> Result<Rc<T>, Error> {
+        self.memoize::<T, E>(MemoKey::with::<T, K>(key), init).await
+    }
+
+    async fn memoize<T: 'static, E: Into<Error>>(
+        &self,
+        key: MemoKey,
+        init: impl AsyncFnOnce() -> Result<T, E>,
+    ) -> Result<Rc<T>, Error> {
+        // Clone the cell out of the map, so no borrow is held while waiting.
+        let cell = Rc::clone(self.memos.borrow_mut().entry(key).or_default());
+        let memo: &Memo = cell
+            .get_or_init(|| async move {
+                match init().await {
+                    Ok(value) => Ok(Rc::new(value) as Rc<dyn Any>),
+                    Err(error) => Err(error.into()),
+                }
+            })
+            .await;
+        match memo {
+            Ok(value) => Ok(Rc::clone(value)
+                .downcast::<T>()
+                .expect("memo keys include the output type")),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    /// Sets a named, serializable value describing this unit of work.
+    ///
+    /// # Errors
+    /// Returns the serialization failure when `value` can't be represented as JSON.
+    pub fn set_value(&self, key: impl Into<String>, value: impl serde::Serialize) -> Result<(), Error> {
+        self.values.borrow_mut().set(key, value)?;
+        Ok(())
+    }
+
+    /// Returns the named value set for `key`.
+    pub fn value(&self, key: &str) -> Option<serde_json::Value> {
+        self.values.borrow().get(key).cloned()
+    }
+
+    /// Returns a snapshot of every named value.
+    pub fn values(&self) -> Values {
+        self.values.borrow().clone()
+    }
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Context")
+            .field("request", &self.request)
+            .field("values", &self.values.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Recovers a slot's typed value; slots are keyed by the type they store.
+fn downcast<T: 'static>(value: Rc<dyn Any>) -> Option<Rc<T>> {
+    value.downcast::<T>().ok()
+}
+
+/// Reports a failure that was handled, and carries on.
+///
+/// The failure goes through the application's [`crate::ErrorHandler`] exactly
+/// as a returned failure would: registered statuses are applied, then
+/// [`crate::ErrorHandler::should_report`] decides whether
+/// [`crate::ErrorHandler::report`] sees it. Nothing is rendered. Outside every
+/// unit of work there is no handler to report to, and the failure is dropped.
+///
+/// ```rust
+/// # use kavi::{Error, controller};
+/// # use kavi::http::Request;
+/// # async fn send_receipt() -> Result<(), std::io::Error> { Ok(()) }
+/// #[controller]
+/// async fn checkout(request: &mut Request) -> Result<&'static str, Error> {
+///     if let Err(error) = send_receipt().await {
+///         kavi::report(error);
+///     }
+///     Ok("Thank you for your order")
+/// }
+/// ```
+#[track_caller]
+pub fn report(error: impl Into<Error>) {
+    let error = error.into();
+    if let Some(context) = scope::installed() {
+        context.app().errors.report(error);
+    }
+}

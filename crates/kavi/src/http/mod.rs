@@ -17,8 +17,8 @@
 //!
 //! Extractors accept explicit service contexts and can return borrowed metadata
 //! or services. [`Request`] remains the standard HTTP request alias. Its extensions
-//! store compatible metadata; a separate store for worker-local request resources
-//! is deferred.
+//! store compatible metadata; worker-local values for a request belong in its
+//! [`crate::context::Context`].
 //! [`crate::Application`] captures origin metadata before middleware;
 //! [`crate::foundation::server`] supplies actual transport facts.
 //! [`crate::http::middleware::TrustedProxies`] explicitly establishes which forwarding peers are trusted.

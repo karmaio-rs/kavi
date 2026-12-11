@@ -9,12 +9,14 @@ use std::{
 
 use crate::{
     Error, ErrorHandler, HttpStatus, PanicError,
+    context::{self, Context, RequestInfo},
     dispatch::{
         DispatchFuture, ErasedController, ErasedMiddleware, Middleware, MiddlewareFactory, Next, Terminal,
         defer_middleware,
     },
     http::{
-        Body, HeaderValue, Method, Request, RequestMetadata, Response, RoutingInfo, StatusCode,
+        Body, HeaderValue, MetadataError, Method, Request, RequestExt, RequestMetadata, Response, RoutingInfo,
+        StatusCode,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
     },
@@ -32,11 +34,20 @@ use super::Errors;
 /// the response returns through middleware. Original HEAD finalization occurs
 /// after all middleware returns.
 /// Calls can overlap on a worker. The application never spawns tasks.
+///
+/// Every request runs inside its own [`Context`], installed around each poll
+/// of its dispatch and of its streaming response body. [`Self::scope`] runs
+/// other work, such as a test or a one-off task, inside a context of its own.
 pub struct Application {
-    router: RoutingTable,
+    parts: Rc<AppParts>,
     middleware: Vec<Box<dyn ErasedMiddleware>>,
     chain: Vec<usize>,
-    errors: Errors,
+}
+
+/// The parts of a worker's application that every context can reach.
+pub(crate) struct AppParts {
+    pub(crate) routes: RoutingTable,
+    pub(crate) errors: Errors,
 }
 
 /// Binds routes and application middleware to the same typed dependency owner.
@@ -69,7 +80,18 @@ impl Application {
 
     /// Returns the compiled route catalog and URL generator.
     pub fn routes(&self) -> &RoutingTable {
-        &self.router
+        &self.parts.routes
+    }
+
+    /// Runs work that isn't a request inside a context of its own.
+    ///
+    /// The future sees a [`Context`] without request information: slots,
+    /// memoized values, and the ambient helpers all work, and the context is
+    /// dropped when the future completes. Use it in tests and for one-off work
+    /// on a worker.
+    pub async fn scope<F: Future>(&self, future: F) -> F::Output {
+        let context = Context::new(Rc::clone(&self.parts), None);
+        context::within(&context, future).await
     }
 
     /// Owns one request through dispatch and finalizes its returned response.
@@ -89,22 +111,18 @@ impl Application {
     /// middleware that was awaiting downstream does not resume and cannot
     /// decorate the rendered response. Brand the 500 in
     /// [`ErrorHandler::render`] instead.
+    ///
+    /// The request's [`Context`] is installed around every poll of dispatch.
+    /// When the response body streams, the context stays installed around each
+    /// of its reads and lives until the body ends or is dropped.
     pub async fn handle(&self, mut request: Request) -> Response {
         request.extensions_mut().remove::<RoutingInfo>();
         let head = request.method() == Method::HEAD;
-        let routing = RouteDispatch(self);
-        let terminal = match capture_metadata(&mut request) {
-            Ok(()) => Terminal::Controller(&routing),
-            Err(error) => Terminal::Error(Box::new(Error::from(error))),
-        };
-        let next = Next::new(&self.middleware, &self.chain, terminal, &self.errors);
-        let mut response = match catch_panic(next.run(&mut request)).await {
-            Ok(response) => response,
-            Err(payload) => {
-                let error = Error::internal(PanicError::from_payload(&*payload));
-                self.errors.respond(error, &request)
-            }
-        };
+        let metadata = capture_metadata(&mut request);
+        let info = RequestInfo::new(request.method().clone(), request.original_uri().clone());
+        let context = Context::new(Rc::clone(&self.parts), Some(info));
+        let mut response = context::within(&context, self.run(&mut request, metadata)).await;
+        response.body_mut().bind_context(&context);
         if head {
             let status = response.status();
             if !status.is_informational()
@@ -137,20 +155,36 @@ impl Application {
         response
     }
 
+    /// Runs application middleware and routing, containing panics.
+    async fn run(&self, request: &mut Request, metadata: Result<(), MetadataError>) -> Response {
+        let errors = &self.parts.errors;
+        let routing = RouteDispatch(self);
+        let terminal = match metadata {
+            Ok(()) => Terminal::Controller(&routing),
+            Err(error) => Terminal::Error(Box::new(Error::from(error))),
+        };
+        let next = Next::new(&self.middleware, &self.chain, terminal, errors);
+        match catch_panic(next.run(request)).await {
+            Ok(response) => response,
+            Err(payload) => {
+                let error = Error::internal(PanicError::from_payload(&*payload));
+                errors.respond(error, request)
+            }
+        }
+    }
+
     async fn dispatch(&self, request: &mut Request) -> Response {
-        let (chain, terminal) = match self.router.recognize(request.method(), request.uri()) {
+        let routes = &self.parts.routes;
+        let (chain, terminal) = match routes.recognize(request.method(), request.uri()) {
             Ok(selected) => {
                 if let Some(metadata) = selected.metadata {
                     request.extensions_mut().insert(metadata);
                 }
                 (selected.chain, Terminal::Controller(selected.controller))
             }
-            Err(error) => (
-                self.router.error_chain(),
-                Terminal::Error(Box::new(routing_error(error))),
-            ),
+            Err(error) => (routes.error_chain(), Terminal::Error(Box::new(routing_error(error)))),
         };
-        Next::new(self.router.middleware(), chain, terminal, &self.errors)
+        Next::new(routes.middleware(), chain, terminal, &self.parts.errors)
             .run(request)
             .await
     }
@@ -188,7 +222,7 @@ impl ErasedController for RouteDispatch<'_> {
     }
 }
 
-fn capture_metadata(request: &mut Request) -> Result<(), crate::http::MetadataError> {
+fn capture_metadata(request: &mut Request) -> Result<(), MetadataError> {
     if request.extensions().get::<RequestMetadata>().is_none() {
         let metadata = RequestMetadata::capture(request)?;
         request.extensions_mut().insert(metadata);
@@ -258,9 +292,11 @@ impl<S: 'static> ApplicationBuilder<S> {
             .collect();
         Ok(Application {
             chain: (0..middleware.len()).collect(),
-            router,
+            parts: Rc::new(AppParts {
+                routes: router,
+                errors: self.errors,
+            }),
             middleware,
-            errors: self.errors,
         })
     }
 }

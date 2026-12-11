@@ -27,17 +27,25 @@ use super::Error;
 /// 500. The rendered response must not describe the panic; [`PanicError`]
 /// carries its message for reports only.
 ///
+/// Reports run inside the failing unit of work's [`crate::context::Context`],
+/// so a report can describe the request, or the job or boot hook, through
+/// [`crate::context::current`]. [`crate::report`] sends failures that were
+/// handled to the same report.
+///
 /// ```rust
-/// use kavi::{Error, ErrorHandler, PanicError};
-/// use kavi::http::Request;
+/// use kavi::{Error, ErrorHandler, PanicError, context};
 ///
 /// struct Logged;
 ///
 /// impl ErrorHandler for Logged {
-///     fn report(&self, error: &Error, _request: &Request) {
+///     fn report(&self, error: &Error) {
+///         let target = context::current()
+///             .ok()
+///             .and_then(|cx| cx.request().map(|request| format!("{} {}", request.method(), request.uri())))
+///             .unwrap_or_default();
 ///         match error.downcast_ref::<PanicError>() {
-///             Some(panic) => eprintln!("panic: {}", panic.message()),
-///             None => eprintln!("{error}"),
+///             Some(panic) => eprintln!("{target}: panic: {}", panic.message()),
+///             None => eprintln!("{target}: {error}"),
 ///         }
 ///     }
 /// }
@@ -53,9 +61,11 @@ pub trait ErrorHandler {
 
     /// Observes a failure that [`Self::should_report`] accepted.
     ///
-    /// The default implementation does nothing.
-    fn report(&self, error: &Error, request: &Request) {
-        let _ = (error, request);
+    /// It runs inside the failing unit of work's context; read the request
+    /// or other details through [`crate::context::current`]. The default
+    /// implementation does nothing.
+    fn report(&self, error: &Error) {
+        let _ = error;
     }
 
     /// Renders a failure into the response sent through the remaining middleware.
@@ -194,11 +204,17 @@ impl Errors {
     }
 
     /// Resolves the failure's status, reports it if the handler agrees, and renders it.
-    pub(crate) fn respond(&self, mut error: Error, request: &Request) -> Response {
+    pub(crate) fn respond(&self, error: Error, request: &Request) -> Response {
+        let error = self.report(error);
+        self.handler.render(error, request)
+    }
+
+    /// Resolves the failure's status and reports it if the handler agrees.
+    pub(crate) fn report(&self, mut error: Error) -> Error {
         error.resolve_status(|cause| self.statuses.iter().rev().find_map(|mapping| mapping(cause)));
         if self.handler.should_report(&error) {
-            self.handler.report(&error, request);
+            self.handler.report(&error);
         }
-        self.handler.render(error, request)
+        error
     }
 }

@@ -33,12 +33,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod context;
 pub mod dispatch;
 pub mod foundation;
 pub mod http;
 pub mod routing;
 pub mod support;
+pub mod task;
 
+pub use context::report;
 pub use foundation::Error;
 pub use foundation::{
     Application, ApplicationBuilder, DefaultErrorHandler, ErrorContext, ErrorHandler, HttpStatus, OrAbort, PanicError,

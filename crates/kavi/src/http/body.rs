@@ -17,6 +17,7 @@ use std::{
     any::Any,
     error::Error as StdError,
     num::NonZeroUsize,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,6 +26,8 @@ use std::{
 
 use karmaio::{runtime::CancellationSource, sync::shared::Notify};
 use vakya::body::{BoxBody, FileBody, Incoming};
+
+use crate::context::{self, Context};
 
 mod stream;
 
@@ -81,6 +84,9 @@ pub struct Body {
     // Keep dispatch scopes alive for I/O already owned by the returned producer.
     // Drop the producer before these owners; new frame reads do not inherit them.
     dispatch_scopes: Vec<CancellationSource>,
+    // The context of the request that produced this response body. It is
+    // installed around each frame read and released when the body ends.
+    context: Option<Rc<Context>>,
 }
 
 enum BodyKind {
@@ -99,6 +105,7 @@ impl Body {
             limit: None,
             done: false,
             dispatch_scopes: Vec::new(),
+            context: None,
         }
     }
 
@@ -231,6 +238,17 @@ impl Body {
         self.dispatch_scopes.push(source);
     }
 
+    /// Keeps a request's context installed while this body is read.
+    ///
+    /// A complete body, one that is empty or a single buffered segment, runs no
+    /// application code while it is read, so it is left unchanged and the
+    /// context is not retained.
+    pub(crate) fn bind_context(&mut self, context: &Rc<Context>) {
+        if !self.done && !matches!(self.inner, BodyKind::Empty | BodyKind::Full(_)) {
+            self.context = Some(Rc::clone(context));
+        }
+    }
+
     /// Tightens the total payload ceiling without replacing the producer.
     ///
     /// The smallest installed ceiling remains effective. Bytes consumed before
@@ -292,8 +310,29 @@ impl Body {
     }
 
     fn terminate(&mut self) {
-        self.done = true;
+        self.finish();
         self.inner = BodyKind::Empty;
+    }
+
+    /// Marks the body as ended and releases its request context.
+    fn finish(&mut self) {
+        self.done = true;
+        self.context = None;
+    }
+}
+
+/// Reads the next frame from one producer.
+async fn read_frame(inner: &mut BodyKind) -> Result<Option<Frame<Bytes>>, Error> {
+    match inner {
+        BodyKind::Empty => Ok(None),
+        BodyKind::Full(data) => Ok(data.take().map(Frame::data)),
+        BodyKind::Incoming(body) => body.next_frame().await,
+        BodyKind::File(body) => body
+            .next_frame()
+            .await
+            .map(|frame| frame.map(|frame| frame.map_data(BytesMut::freeze)))
+            .map_err(Error::from_body),
+        BodyKind::Custom(body) => body.next_frame().await,
     }
 }
 
@@ -305,21 +344,17 @@ impl HttpBody for Body {
         if self.done {
             return Ok(None);
         }
-        let result = match &mut self.inner {
-            BodyKind::Empty => Ok(None),
-            BodyKind::Full(data) => Ok(data.take().map(Frame::data)),
-            BodyKind::Incoming(body) => body.next_frame().await,
-            BodyKind::File(body) => body
-                .next_frame()
-                .await
-                .map(|frame| frame.map(|frame| frame.map_data(BytesMut::freeze)))
-                .map_err(Error::from_body),
-            BodyKind::Custom(body) => body.next_frame().await,
+        let result = match &self.context {
+            Some(context) => {
+                let context = Rc::clone(context);
+                context::within(&context, read_frame(&mut self.inner)).await
+            }
+            None => read_frame(&mut self.inner).await,
         };
         let frame = match result {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                self.done = true;
+                self.finish();
                 return Ok(None);
             }
             Err(error) => {

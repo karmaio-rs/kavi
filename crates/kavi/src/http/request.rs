@@ -127,8 +127,8 @@ impl RoutingInfo {
 /// Import this trait alongside [`Request`] to access connection and routing metadata, parse query parameters, and run extractors.
 /// Service-aware extraction receives a separate explicit context. HTTP extensions
 /// remain the request-local metadata store and retain their upstream insertion
-/// bounds. Worker-local resources can be acquired as extractor outputs; separate
-/// local request storage is deferred.
+/// bounds. Worker-local values for the request belong in its
+/// [`crate::context::Context`], which needs neither `Send` nor `Clone`.
 /// [`crate::Application`] captures origin metadata before rewriting, including
 /// synthetic requests. Effective metadata storage remains internal.
 #[allow(async_fn_in_trait)]

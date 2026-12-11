@@ -20,13 +20,16 @@
 //! each call; parameters are borrowed from the registered middleware.
 //!
 //! A returned [`Error`] reaches the application's [`crate::ErrorHandler`],
-//! which reports and renders it before the response returns to middleware.
+//! which reports and renders it where it is finally rendered: [`Next::run`]
+//! renders downstream failures, while [`Next::try_run`] hands them back typed.
 //! [`crate::Application`] also contains panics and passes them to the same
 //! handler. Calls can borrow the request, handler, and services across await
 //! points without Send or Sync requirements.
 
 mod binding;
+mod chain;
 mod controller;
+mod group;
 mod middleware;
 mod next;
 
@@ -35,11 +38,13 @@ use std::{future::Future, pin::Pin};
 use crate::{Error, http::Response};
 
 pub use controller::Controller;
+pub use group::{IntoMiddleware, MiddlewareGroup};
 pub use kavi_macros::{controller, middleware};
 pub use middleware::Middleware;
 pub use next::Next;
 
 pub(crate) use binding::{ControllerFactory, MiddlewareFactory, defer_controller, defer_middleware};
+pub(crate) use chain::Chains;
 pub(crate) use controller::ErasedController;
 pub(crate) use middleware::ErasedMiddleware;
 pub(crate) use next::Terminal;

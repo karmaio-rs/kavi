@@ -1,31 +1,38 @@
-//! Built-in HTTP middleware for application and route policies.
+//! Built-in HTTP middleware, each an [`macro@crate::middleware`] function.
 //!
-//! Implementations use the existing [`crate::dispatch::Middleware`] contract.
+//! Configuration is a parameter: plain values, or `*Options` types whose
+//! validating builders return `Result` inside the configuration hooks.
+//! [`defaults`] bundles Kavi's recommended application stack for the
+//! application to place and edit.
 //!
-//! Register origin and rewrite policies on Application before routing. Hard body
-//! limits reject known oversized requests and tighten streaming body ceilings.
-//! Parser budgets are passed explicitly to extractors. Dispatch concurrency ends
-//! when a response is produced, independently of body transmission and connection admission.
+//! Register origin and rewrite policies on the application stack, before
+//! routing. Hard body limits reject known oversized requests and tighten
+//! streaming body ceilings. Parser budgets are passed explicitly to extractors.
+//! Dispatch concurrency ends when a response is produced, independently of body
+//! transmission and connection admission.
 
-#[cfg(feature = "cookies")]
-mod cookies;
-mod cors;
+mod cross_origin;
 mod limits;
 mod proxy;
-mod request_id;
+#[cfg(feature = "cookies")]
+mod queued_cookies;
+mod recommended;
+mod request_ids;
 mod rewrite;
-mod secure_headers;
+mod security;
 mod timeout;
 
 pub use crate::http::body::BodyLimitExceeded;
+pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
+pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
+pub use proxy::{ProxyOptions, trusted_proxies};
 #[cfg(feature = "cookies")]
-pub use cookies::CookieMiddleware;
-pub use cors::{Cors, CorsBuilder, CorsConfigError};
-pub use limits::{BodyLimit, ConcurrencyLimit};
-pub use proxy::TrustedProxies;
-pub use request_id::RequestId;
-pub use rewrite::{MethodOverride, NormalizePath};
-pub use secure_headers::{
-    ContentTypeOptions, FrameOptions, ReferrerPolicy, SecureHeaders, SecureHeadersBuilder, SecurityHeadersConfigError,
+pub use queued_cookies::cookies;
+pub use recommended::{DefaultsOptions, defaults};
+pub use request_ids::{RequestIdOptions, request_id};
+pub use rewrite::{METHOD_OVERRIDE, method_override, normalize_path};
+pub use security::{
+    ContentTypeOptions, FrameOptions, ReferrerPolicy, SecureHeadersOptions, SecureHeadersOptionsBuilder,
+    SecureHeadersOptionsError, secure_headers,
 };
-pub use timeout::{RequestTimedOut, RequestTimeout};
+pub use timeout::{RequestTimedOut, request_timeout};

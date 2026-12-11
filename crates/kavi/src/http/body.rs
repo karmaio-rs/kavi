@@ -34,7 +34,7 @@ mod stream;
 /// Default payload ceiling and buffered extraction budget (2 MiB).
 ///
 /// These are independent policies that happen to share a default value.
-/// [`crate::http::middleware::BodyLimit`] enforces streaming payload bytes;
+/// [`body_limit`](crate::http::middleware::body_limit) enforces streaming payload bytes;
 /// [`BufferedBodyLimit`] configures collection by built-in extractors.
 pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 

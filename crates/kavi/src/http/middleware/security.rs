@@ -1,7 +1,7 @@
 use crate::{
-    dispatch::{Middleware, Next},
+    Error,
+    dispatch::Next,
     http::{HeaderName, HeaderValue, Request, Response, header},
-    services::Dependencies,
 };
 
 /// The supported X-Content-Type-Options policy.
@@ -57,21 +57,12 @@ impl ReferrerPolicy {
     }
 }
 
-/// Applies prevalidated security headers after downstream middleware returns.
+/// Validated security-header operations for [`secure_headers`].
 ///
-/// The explicitly installed default sets X-Content-Type-Options to `nosniff`,
-/// Referrer-Policy to `strict-origin-when-cross-origin`, and X-Frame-Options to
-/// `SAMEORIGIN`. Change or omit the frame policy when cross-origin embedding is
-/// intended. No CSP, permissions, isolation, or transport policy is implicit.
-/// HSTS belongs at the TLS-terminating reverse proxy in this release.
-///
-/// Configured values replace all downstream instances. Omitted headers retain
-/// downstream values; removed headers are stripped. For route-specific CSP,
-/// omit global management so intentional downstream policies are preserved.
-/// Register outside Cors, limits, and other short-circuiting middleware to cover
-/// their responses. Response bodies and unrelated headers are untouched.
+/// The default is the three-header preset; start from it with
+/// [`SecureHeadersOptions::builder`] to change it.
 #[derive(Clone, Debug)]
-pub struct SecureHeaders {
+pub struct SecureHeadersOptions {
     operations: Vec<(HeaderName, Option<HeaderValue>)>,
 }
 
@@ -82,7 +73,7 @@ pub struct SecureHeaders {
 /// values before serving.
 #[derive(Debug)]
 #[must_use]
-pub struct SecureHeadersBuilder {
+pub struct SecureHeadersOptionsBuilder {
     operations: Vec<(HeaderName, Operation)>,
 }
 
@@ -95,7 +86,7 @@ enum Operation {
 
 /// Invalid security-header configuration.
 #[derive(Debug, thiserror::Error)]
-pub enum SecurityHeadersConfigError {
+pub enum SecureHeadersOptionsError {
     /// The requested header or operation is outside this policy's scope.
     #[error("unsupported security-header operation for {0}")]
     UnsupportedHeader(HeaderName),
@@ -104,7 +95,7 @@ pub enum SecurityHeadersConfigError {
     InvalidValue(HeaderName),
 }
 
-impl Default for SecureHeaders {
+impl Default for SecureHeadersOptions {
     fn default() -> Self {
         Self {
             operations: preset().into_iter().map(|(name, value)| (name, Some(value))).collect(),
@@ -112,10 +103,10 @@ impl Default for SecureHeaders {
     }
 }
 
-impl SecureHeaders {
+impl SecureHeadersOptions {
     /// Begins configuration with the three-header default preset.
-    pub fn builder() -> SecureHeadersBuilder {
-        SecureHeadersBuilder {
+    pub fn builder() -> SecureHeadersOptionsBuilder {
+        SecureHeadersOptionsBuilder {
             operations: preset()
                 .into_iter()
                 .map(|(name, value)| (name, Operation::Set(value)))
@@ -124,7 +115,7 @@ impl SecureHeaders {
     }
 }
 
-impl SecureHeadersBuilder {
+impl SecureHeadersOptionsBuilder {
     /// Sets the typed X-Content-Type-Options policy.
     pub fn content_type_options(self, policy: ContentTypeOptions) -> Self {
         let ContentTypeOptions::NoSniff = policy;
@@ -180,18 +171,18 @@ impl SecureHeadersBuilder {
     ///
     /// # Errors
     /// Returns unsupported names/operations or invalid policy values.
-    pub fn build(self) -> Result<SecureHeaders, SecurityHeadersConfigError> {
+    pub fn build(self) -> Result<SecureHeadersOptions, SecureHeadersOptionsError> {
         let mut operations = Vec::with_capacity(self.operations.len());
         for (name, operation) in self.operations {
             let supported = supported_set(&name)
                 || (!matches!(operation, Operation::Set(_)) && matches!(name.as_str(), "server" | "x-powered-by"));
             if !supported {
-                return Err(SecurityHeadersConfigError::UnsupportedHeader(name));
+                return Err(SecureHeadersOptionsError::UnsupportedHeader(name));
             }
             match operation {
                 Operation::Set(value) => {
                     if !valid_value(&name, &value) {
-                        return Err(SecurityHeadersConfigError::InvalidValue(name));
+                        return Err(SecureHeadersOptionsError::InvalidValue(name));
                     }
                     operations.push((name, Some(value)));
                 }
@@ -199,7 +190,7 @@ impl SecureHeadersBuilder {
                 Operation::Omit => {}
             }
         }
-        Ok(SecureHeaders { operations })
+        Ok(SecureHeadersOptions { operations })
     }
 
     fn replace(&mut self, name: HeaderName, operation: Operation) {
@@ -211,26 +202,38 @@ impl SecureHeadersBuilder {
     }
 }
 
-impl Middleware for SecureHeaders {
-    async fn handle(
-        &self,
-        request: &mut Request,
-        next: Next<'_>,
-        _: Dependencies<'_>,
-    ) -> Result<Response, crate::Error> {
-        let mut response = next.run(request).await;
-        for (name, value) in &self.operations {
-            match value {
-                Some(value) => {
-                    response.headers_mut().insert(name.clone(), value.clone());
-                }
-                None => {
-                    response.headers_mut().remove(name);
-                }
+/// Applies prevalidated security headers after downstream middleware returns.
+///
+/// The default options set X-Content-Type-Options to `nosniff`,
+/// Referrer-Policy to `strict-origin-when-cross-origin`, and X-Frame-Options to
+/// `SAMEORIGIN`. Change or omit the frame policy when cross-origin embedding is
+/// intended. No CSP, permissions, isolation, or transport policy is implicit.
+/// HSTS belongs at the TLS-terminating reverse proxy in this release.
+///
+/// Configured values replace all downstream instances. Omitted headers retain
+/// downstream values; removed headers are stripped. For route-specific CSP,
+/// omit global management so intentional downstream policies are preserved.
+/// Register outside `cors`, limits, and other short-circuiting middleware to
+/// cover their responses. Response bodies and unrelated headers are untouched.
+#[crate::dispatch::middleware(crate = "crate")]
+pub async fn secure_headers(
+    request: &mut Request,
+    next: Next<'_>,
+    options: &SecureHeadersOptions,
+) -> Result<Response, Error> {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in &options.operations {
+        match value {
+            Some(value) => {
+                headers.insert(name.clone(), value.clone());
+            }
+            None => {
+                headers.remove(name);
             }
         }
-        Ok(response)
     }
+    Ok(response)
 }
 
 fn supported_set(name: &HeaderName) -> bool {

@@ -1,7 +1,8 @@
 use std::{net::Ipv6Addr, time::Duration};
 
 use crate::{
-    dispatch::{Middleware, Next},
+    Error,
+    dispatch::Next,
     http::{
         HeaderMap, HeaderName, HeaderValue, IntoResponse, Method, Request, RequestMetadata, Response, StatusCode,
         header::{
@@ -10,7 +11,6 @@ use crate::{
             ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, ORIGIN, VARY,
         },
     },
-    services::Dependencies,
 };
 
 type OriginPredicate = dyn Fn(&str, &Request) -> bool;
@@ -29,21 +29,10 @@ enum OriginConfig {
     Predicate(Box<OriginPredicate>),
 }
 
-/// A single, authoritative cross-origin policy for an application.
+/// A validated cross-origin policy for [`cors`].
 ///
-/// Register before routing and authentication. Accepted preflight returns 204
-/// without dispatching; policy denial returns 403 and malformed CORS input 400.
-/// Actual requests dispatch even when their origin is denied. CORS controls
-/// browser response access, and does not replace authentication or CSRF policy.
-/// Application metadata failures retain their original terminal response.
-///
-/// This policy owns the six CORS response grant fields and replaces downstream
-/// grants even when no Origin is supplied. It merges Vary on every response.
-/// Nested policies do not compose: outer preflight bypasses inner middleware.
-/// Put RequestId and SecureHeaders outside Cors to cover its early responses.
-/// Predicates needing proxy metadata or rewritten paths require those policies
-/// before Cors; their early responses then bypass this policy.
-pub struct Cors {
+/// Build it with [`CorsOptions::builder`].
+pub struct CorsOptions {
     origins: Origins,
     methods: Vec<Method>,
     headers: Vec<HeaderName>,
@@ -60,7 +49,7 @@ pub struct Cors {
 /// header lists. GET never implicitly adds HEAD. List changes replace earlier
 /// configuration and duplicate values are removed during build.
 #[must_use]
-pub struct CorsBuilder {
+pub struct CorsOptionsBuilder {
     origins: OriginConfig,
     methods: Vec<Method>,
     headers: Vec<HeaderName>,
@@ -71,7 +60,7 @@ pub struct CorsBuilder {
 
 /// Invalid CORS configuration, rejected before accepting requests.
 #[derive(Debug, thiserror::Error)]
-pub enum CorsConfigError {
+pub enum CorsOptionsError {
     /// An entry is not a serialized ASCII origin or the literal `null`.
     #[error("invalid serialized CORS origin: {0}")]
     InvalidOrigin(String),
@@ -89,10 +78,10 @@ pub enum CorsConfigError {
     ForbiddenExposedHeader(HeaderName),
 }
 
-impl Cors {
+impl CorsOptions {
     /// Begins configuration with no cross-origin grants.
-    pub fn builder() -> CorsBuilder {
-        CorsBuilder {
+    pub fn builder() -> CorsOptionsBuilder {
+        CorsOptionsBuilder {
             origins: OriginConfig::Deny,
             methods: Vec::new(),
             headers: Vec::new(),
@@ -150,7 +139,7 @@ impl Cors {
     }
 }
 
-impl CorsBuilder {
+impl CorsOptionsBuilder {
     /// Grants exact serialized origins, without case folding or URL normalization.
     ///
     /// Supply browser-serialized ASCII origins, without a trailing slash. User
@@ -224,17 +213,17 @@ impl CorsBuilder {
     ///
     /// # Errors
     /// Returns invalid origins, wildcard combinations, or forbidden exposure.
-    pub fn build(mut self) -> Result<Cors, CorsConfigError> {
+    pub fn build(mut self) -> Result<CorsOptions, CorsOptionsError> {
         let origins = match self.origins {
             OriginConfig::Deny => Origins::Deny,
-            OriginConfig::Any if self.credentials => return Err(CorsConfigError::WildcardWithCredentials),
+            OriginConfig::Any if self.credentials => return Err(CorsOptionsError::WildcardWithCredentials),
             OriginConfig::Any => Origins::Any,
             OriginConfig::Predicate(predicate) => Origins::Predicate(predicate),
             OriginConfig::List(origins) => {
                 let mut values = Vec::with_capacity(origins.len());
                 for origin in origins {
                     if !valid_origin(&origin) {
-                        return Err(CorsConfigError::InvalidOrigin(origin));
+                        return Err(CorsOptionsError::InvalidOrigin(origin));
                     }
                     let value = HeaderValue::try_from(origin).expect("validated ASCII origin");
                     if !values.contains(&value) {
@@ -245,22 +234,22 @@ impl CorsBuilder {
             }
         };
         if self.methods.iter().any(|method| method.as_str() == "*") {
-            return Err(CorsConfigError::WildcardMethod);
+            return Err(CorsOptionsError::WildcardMethod);
         }
         if self.headers.iter().chain(&self.exposed).any(|name| name == "*") {
-            return Err(CorsConfigError::WildcardHeader);
+            return Err(CorsOptionsError::WildcardHeader);
         }
         if let Some(name) = self
             .exposed
             .iter()
             .find(|name| matches!(name.as_str(), "set-cookie" | "set-cookie2"))
         {
-            return Err(CorsConfigError::ForbiddenExposedHeader(name.clone()));
+            return Err(CorsOptionsError::ForbiddenExposedHeader(name.clone()));
         }
         dedup(&mut self.methods);
         dedup(&mut self.headers);
         dedup(&mut self.exposed);
-        Ok(Cors {
+        Ok(CorsOptions {
             origins,
             method_value: list_value(self.methods.iter().map(Method::as_str)),
             header_value: list_value(self.headers.iter().map(HeaderName::as_str)),
@@ -273,46 +262,51 @@ impl CorsBuilder {
     }
 }
 
-impl Middleware for Cors {
-    async fn handle(
-        &self,
-        request: &mut Request,
-        next: Next<'_>,
-        _: Dependencies<'_>,
-    ) -> Result<Response, crate::Error> {
-        let options = request.method() == Method::OPTIONS;
-        let parsed = parse_request(request);
-        // Initial metadata rejection outranks a preflight decision or parse error.
-        let initialized = request.extensions().get::<RequestMetadata>().is_some();
-        let allowed_origin = parsed
-            .as_ref()
-            .ok()
-            .and_then(|parsed| parsed.origin.as_ref())
-            .filter(|origin| self.allows_origin(origin, request));
-        let (mut response, grant, preflight) = if !initialized {
-            (next.run(request).await, allowed_origin, false)
-        } else {
-            match &parsed {
-                Err(()) => (StatusCode::BAD_REQUEST.into_response(), None, false),
-                Ok(parsed) => {
-                    if let Some(method) = &parsed.method {
-                        if allowed_origin.is_some()
-                            && self.methods.contains(method)
-                            && parsed.headers.iter().all(|name| self.headers.contains(name))
-                        {
-                            (StatusCode::NO_CONTENT.into_response(), allowed_origin, true)
-                        } else {
-                            (StatusCode::FORBIDDEN.into_response(), None, false)
-                        }
-                    } else {
-                        (next.run(request).await, allowed_origin, false)
-                    }
+/// Applies one authoritative cross-origin policy.
+///
+/// Register before routing and authentication. Accepted preflight returns 204
+/// without dispatching; policy denial returns 403 and malformed CORS input 400.
+/// Actual requests dispatch even when their origin is denied. CORS controls
+/// browser response access, and does not replace authentication or CSRF policy.
+/// Application metadata failures retain their original terminal response.
+///
+/// The policy owns the six CORS response grant fields and replaces downstream
+/// grants even when no Origin is supplied. It merges Vary on every response.
+/// Nested policies do not compose: outer preflight bypasses inner middleware.
+/// Put `request_id` and `secure_headers` outside `cors` to cover its early
+/// responses. Predicates needing proxy metadata or rewritten paths require
+/// those middleware before `cors`; their early responses then bypass it.
+#[crate::dispatch::middleware(crate = "crate")]
+pub async fn cors(request: &mut Request, next: Next<'_>, policy: &CorsOptions) -> Result<Response, Error> {
+    let options = request.method() == Method::OPTIONS;
+    let parsed = parse_request(request);
+    // Initial metadata rejection outranks a preflight decision or parse error.
+    let initialized = request.extensions().get::<RequestMetadata>().is_some();
+    let allowed_origin = parsed
+        .as_ref()
+        .ok()
+        .and_then(|parsed| parsed.origin.as_ref())
+        .filter(|origin| policy.allows_origin(origin, request));
+    let (mut response, grant, preflight) = if !initialized {
+        (next.run(request).await, allowed_origin, false)
+    } else {
+        match &parsed {
+            Err(()) => (StatusCode::BAD_REQUEST.into_response(), None, false),
+            Ok(parsed) => match &parsed.method {
+                Some(method)
+                    if allowed_origin.is_some()
+                        && policy.methods.contains(method)
+                        && parsed.headers.iter().all(|name| policy.headers.contains(name)) =>
+                {
+                    (StatusCode::NO_CONTENT.into_response(), allowed_origin, true)
                 }
-            }
-        };
-        self.decorate(&mut response, grant, preflight, options);
-        Ok(response)
-    }
+                Some(_) => (StatusCode::FORBIDDEN.into_response(), None, false),
+                None => (next.run(request).await, allowed_origin, false),
+            },
+        }
+    };
+    policy.decorate(&mut response, grant, preflight, options);
+    Ok(response)
 }
 
 struct CorsRequest {

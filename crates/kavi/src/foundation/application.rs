@@ -191,7 +191,7 @@ impl Application {
         }
     }
 
-    async fn dispatch(&self, request: &mut Request) -> Response {
+    async fn dispatch(&self, request: &mut Request) -> Result<Response, Error> {
         let routes = &self.parts.routes;
         let (chain, terminal) = match routes.recognize(request.method(), request.uri()) {
             Ok(selected) => {
@@ -203,7 +203,7 @@ impl Application {
             Err(error) => (routes.error_chain(), Terminal::Error(Box::new(routing_error(error)))),
         };
         Next::new(routes.middleware(), chain, terminal, &self.parts.errors)
-            .run(request)
+            .try_run(request)
             .await
     }
 }
@@ -236,7 +236,7 @@ struct RouteDispatch<'a>(&'a Application);
 
 impl ErasedController for RouteDispatch<'_> {
     fn call<'a>(&'a self, request: &'a mut Request) -> DispatchFuture<'a> {
-        Box::pin(async move { Ok(self.0.dispatch(request).await) })
+        Box::pin(self.0.dispatch(request))
     }
 }
 

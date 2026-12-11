@@ -19,6 +19,7 @@ pub(crate) struct Deferred<T: ?Sized> {
     name: &'static str,
     requirements: &'static [Requirement],
     type_id: TypeId,
+    exclusive: bool,
     location: &'static Location<'static>,
     bind: Bind<T>,
 }
@@ -37,6 +38,7 @@ pub(crate) fn defer_controller<C: Controller>(handler: C) -> ControllerFactory {
         name: handler.name(),
         requirements: C::REQUIREMENTS,
         type_id: TypeId::of::<C>(),
+        exclusive: false,
         location: Location::caller(),
         bind: Box::new(move |services, keys| {
             Box::new(Bound {
@@ -54,6 +56,7 @@ pub(crate) fn defer_middleware<M: Middleware>(handler: M) -> MiddlewareFactory {
         name: handler.name(),
         requirements: M::REQUIREMENTS,
         type_id: TypeId::of::<M>(),
+        exclusive: M::EXCLUSIVE,
         location: Location::caller(),
         bind: Box::new(move |services, keys| {
             Box::new(Bound {
@@ -70,6 +73,12 @@ impl<T: ?Sized> Deferred<T> {
     #[inline]
     pub(crate) fn type_id(&self) -> TypeId {
         self.type_id
+    }
+
+    /// Whether only the instance closest to the route runs.
+    #[inline]
+    pub(crate) fn exclusive(&self) -> bool {
+        self.exclusive
     }
 
     /// Resolves every requirement to a key, or records each missing one.

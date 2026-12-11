@@ -2,7 +2,7 @@ use std::panic::Location;
 
 use super::Pattern;
 use crate::{
-    dispatch::{ControllerFactory, Middleware, MiddlewareFactory, defer_middleware},
+    dispatch::{ControllerFactory, IntoMiddleware, MiddlewareFactory},
     http::Method,
 };
 
@@ -56,8 +56,10 @@ impl Route<'_> {
     /// It runs after table and group middleware, only when this route is selected
     /// and its captures have been decoded successfully.
     #[track_caller]
-    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
-        self.declaration.middleware.push(defer_middleware(middleware));
+    pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
+        self.declaration
+            .middleware
+            .extend(middleware.into_group().into_entries());
         self
     }
 }

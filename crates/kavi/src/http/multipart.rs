@@ -2,7 +2,7 @@
 //!
 //! Extract [`Multipart`] through [`super::RequestExt::extract_body`].
 //! Pass [`MultipartLimits`] to [`super::RequestExt::extract_body_with`] to configure
-//! field checks explicitly. Use [`crate::http::middleware::BodyLimit`] independently
+//! field checks explicitly. Use [`body_limit`](crate::http::middleware::body_limit) independently
 //! to enforce total payload bytes, including multipart framing.
 //! Failures remain typed as [`MultipartError`] and convert into [`crate::Error`].
 //!
@@ -20,7 +20,7 @@ pub use error::MultipartError;
 /// Keep these parser settings in application configuration and pass them directly
 /// to extraction. They do not implement middleware and are never installed in
 /// request extensions. Total payload enforcement belongs to
-/// [`crate::http::middleware::BodyLimit`]; without it there is no total payload ceiling.
+/// [`body_limit`](crate::http::middleware::body_limit); without it there is no total payload ceiling.
 /// Defaults are 2 MiB per field and 128 fields.
 /// Preambles are limited to 32 KiB and field headers to 64 KiB and 32 headers;
 /// transport padding on a boundary is limited to 64 KiB. The parser stops at the

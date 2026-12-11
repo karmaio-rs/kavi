@@ -33,7 +33,7 @@ pub enum MetadataError {
 ///
 /// The boundary captures this before pre-routing middleware. Effective values
 /// initially come from the transport and request target/Host. Only an explicit
-/// [`crate::http::middleware::TrustedProxies`] changes them. Socket facts remain in [`ConnectionInfo`].
+/// [`trusted_proxies`](crate::http::middleware::trusted_proxies) changes them. Socket facts remain in [`ConnectionInfo`].
 #[derive(Clone, Debug)]
 pub(crate) struct RequestMetadata {
     original_uri: Uri,

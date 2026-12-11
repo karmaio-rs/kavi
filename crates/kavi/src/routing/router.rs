@@ -7,10 +7,7 @@ use super::{
     table::Endpoint,
 };
 use crate::{
-    dispatch::{
-        Controller, ControllerFactory, ErasedMiddleware, Middleware, MiddlewareFactory, defer_controller,
-        defer_middleware,
-    },
+    dispatch::{Chains, Controller, ControllerFactory, IntoMiddleware, MiddlewareFactory, defer_controller},
     http::Method,
     services::Services,
 };
@@ -83,7 +80,7 @@ impl Router {
     /// [`BuildError::MissingServices`] when any handler declares a service.
     #[inline]
     pub fn build(self) -> Result<RoutingTable, BuildError> {
-        self.compile(&Rc::new(Services::empty()))
+        self.compile(&Rc::new(Services::empty()), Vec::new())
     }
 
     /// Adds middleware to this router's whole scope in registration order.
@@ -96,8 +93,8 @@ impl Router {
     /// It applies to routes registered before or after this call. All chains are
     /// compiled when the application is built.
     #[track_caller]
-    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
-        self.scope.middleware.push(defer_middleware(middleware));
+    pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
+        self.scope.middleware.extend(middleware.into_group().into_entries());
         self
     }
 
@@ -242,18 +239,23 @@ impl Router {
     /// registration locations, and [`BuildError::MissingServices`] listing every
     /// handler whose services aren't registered. A failed build consumes all
     /// declarations and does not expose a partially compiled table.
-    pub(crate) fn compile(self, services: &Rc<Services>) -> Result<RoutingTable, BuildError> {
+    pub(crate) fn compile(
+        self,
+        services: &Rc<Services>,
+        defaults: Vec<MiddlewareFactory>,
+    ) -> Result<RoutingTable, BuildError> {
         let mut compiler = Compiler {
             services,
             routes: Vec::new(),
             endpoints: Vec::new(),
             names: HashMap::new(),
             handlers: HashMap::new(),
-            middleware: Vec::new(),
+            chains: Chains::default(),
             fallback: None,
             missing: Vec::new(),
         };
-        let table_chain = compiler.inherit(&[], self.scope.middleware);
+        let defaults = compiler.inherit(&[], defaults);
+        let table_chain = compiler.inherit(&defaults, self.scope.middleware);
         compiler.compile(
             self.scope.declarations,
             &Pattern::parse("/").expect("static root pattern"),
@@ -273,7 +275,7 @@ impl Router {
             handlers: compiler.handlers,
             routes: compiler.routes,
             endpoints: compiler.endpoints,
-            middleware: compiler.middleware,
+            middleware: compiler.chains.into_middleware(),
             table_chain,
             fallback: compiler.fallback.map(|(endpoint, _)| endpoint),
         })
@@ -317,7 +319,7 @@ struct Compiler<'s> {
     names: HashMap<String, usize>,
     /// The routes each controller type is registered on, in registration order.
     handlers: HashMap<TypeId, Vec<usize>>,
-    middleware: Vec<Box<dyn ErasedMiddleware>>,
+    chains: Chains,
     fallback: Option<(Endpoint, &'static Location<'static>)>,
     /// Services that bound handlers declare but nothing registers.
     missing: Vec<MissingService>,
@@ -483,15 +485,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Extends an outer chain with a scope's middleware.
     fn inherit(&mut self, inherited: &[usize], middleware: Vec<MiddlewareFactory>) -> Vec<usize> {
         let mut chain = Vec::with_capacity(inherited.len() + middleware.len());
         chain.extend_from_slice(inherited);
-        for factory in middleware {
-            if let Some(middleware) = factory.bind(self.services, &mut self.missing) {
-                chain.push(self.middleware.len());
-                self.middleware.push(middleware);
-            }
-        }
+        self.chains
+            .extend(&mut chain, middleware, self.services, &mut self.missing);
         chain
     }
 }

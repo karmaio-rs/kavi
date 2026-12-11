@@ -14,11 +14,7 @@ use crate::{
     services::{ErasedProvider, Services, SharedValue, Table},
 };
 
-use super::{
-    Application, Errors,
-    application::AppParts,
-    configure::{Booted, MiddlewareStack},
-};
+use super::{Application, Errors, MiddlewareStack, application::AppParts, configure::Booted};
 
 /// A prepared application, shared by every worker of the process.
 ///
@@ -54,9 +50,9 @@ pub(super) struct Hooks {
 }
 
 /// Adds application middleware on a worker.
-pub(super) type MiddlewareHook = Box<dyn Fn(&mut MiddlewareStack) + Send + Sync>;
+pub(super) type MiddlewareHook = Box<dyn Fn(&mut MiddlewareStack) -> Result<(), Error> + Send + Sync>;
 /// Adds routes on a worker.
-pub(super) type RoutesHook = Box<dyn Fn(&mut Router) + Send + Sync>;
+pub(super) type RoutesHook = Box<dyn Fn(&mut Router) -> Result<(), Error> + Send + Sync>;
 
 const _: () = {
     const fn shareable<T: Send + Sync>() {}
@@ -133,23 +129,27 @@ impl Blueprint {
         let inner = &*self.0;
         let mut stack = MiddlewareStack::default();
         for add in &inner.hooks.middleware {
-            add(&mut stack);
+            add(&mut stack).map_err(|error| error.context("building the application middleware"))?;
         }
         let mut router = Router::new();
         for provider in &inner.providers {
-            provider.routes(&mut router);
+            provider
+                .routes(&mut router)
+                .map_err(|error| error.context(format_args!("adding the routes of {}", provider.name())))?;
         }
         for add in &inner.hooks.routes {
-            add(&mut router);
+            add(&mut router).map_err(|error| error.context("adding the application's routes"))?;
         }
 
+        // Exclusive middleware on the stack become defaults for every route
+        // chain, where a route's own instance can replace them.
+        let (defaults, stack): (Vec<_>, Vec<_>) = stack.entries.into_iter().partition(|entry| entry.exclusive());
         let mut missing = Vec::new();
         let middleware: Vec<_> = stack
-            .middleware
             .into_iter()
             .filter_map(|middleware| middleware.bind(services, &mut missing))
             .collect();
-        let routes = match router.compile(services) {
+        let routes = match router.compile(services, defaults) {
             Ok(routes) if missing.is_empty() => routes,
             Ok(_) => return Err(BuildError::MissingServices(missing).into()),
             Err(BuildError::MissingServices(more)) => {

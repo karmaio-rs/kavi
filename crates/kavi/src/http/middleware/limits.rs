@@ -4,13 +4,8 @@ use karmaio::sync::local::Semaphore;
 
 use crate::{
     Error,
-    dispatch::{Middleware, Next},
-    http::{
-        Request, Response, StatusCode,
-        body::{BodyLimitExceeded, DEFAULT_BODY_LIMIT},
-        header,
-    },
-    services::Dependencies,
+    dispatch::Next,
+    http::{Request, Response, StatusCode, body::BodyLimitExceeded, header},
 };
 
 /// Enforces a hard payload-byte ceiling, including for custom streaming consumers.
@@ -18,39 +13,25 @@ use crate::{
 /// Known oversized bodies are rejected before dispatch, using the body's lower
 /// size bound or a decimal Content-Length when Transfer-Encoding is absent.
 /// Unknown-length bodies are checked as they are consumed, preserving streaming.
-/// A read overflow returns a typed BodyLimitExceeded source to its consumer.
-/// Controllers handle that failure and choose a response; middleware does not
-/// override the response after downstream returns.
-/// Controller work can begin before an unknown-length overflow is detected.
+/// A read overflow returns a typed BodyLimitExceeded source to its consumer,
+/// which handles that failure and chooses a response. Controller work can
+/// begin before an unknown-length overflow is detected.
 ///
-/// Configuration is captured when this middleware is registered. It is never
-/// installed in request extensions. Parser and collection budgets are supplied
-/// independently to extractors. Registrations tighten the same body ceiling and
-/// count bytes already consumed without adding producer wrappers.
-/// Unread bytes are not drained by this middleware; the server owns connection
-/// reuse policy. Trailer bytes are covered by transport limits, not this counter.
-/// A body forwarded as the response is checked when transmitted; a late failure
-/// belongs to the connection and cannot replace already-sent response headers.
-#[derive(Clone, Copy, Debug)]
-pub struct BodyLimit(pub usize);
-
-impl Default for BodyLimit {
-    #[inline]
-    fn default() -> Self {
-        Self(DEFAULT_BODY_LIMIT)
+/// The limit is exclusive: the one closest to the route wins, so a route can
+/// raise or lower the application's. Parser and collection budgets are
+/// supplied independently to extractors. Unread bytes are not drained; the
+/// server owns connection reuse policy. Trailer bytes are covered by transport
+/// limits, not this counter. A body forwarded as the response is checked when
+/// transmitted, where a late failure belongs to the connection. The default
+/// stack uses [`crate::http::body::DEFAULT_BODY_LIMIT`].
+#[crate::dispatch::middleware(exclusive, crate = "crate")]
+pub async fn body_limit(request: &mut Request, next: Next<'_>, limit: &usize) -> Result<Response, Error> {
+    let limit = *limit;
+    if declared_too_large(request, limit) {
+        return Err(BodyLimitExceeded { limit }.into());
     }
-}
-
-impl Middleware for BodyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
-        if declared_too_large(request, self.0) {
-            return Err(Error::from(BodyLimitExceeded { limit: self.0 }));
-        }
-        if let Err(error) = request.body_mut().limit(self.0) {
-            return Err(Error::from(error));
-        }
-        Ok(next.run(request).await)
-    }
+    request.body_mut().limit(limit)?;
+    Ok(next.run(request).await)
 }
 
 fn declared_too_large(request: &Request, limit: usize) -> bool {
@@ -71,30 +52,22 @@ fn declared_too_large(request: &Request, limit: usize) -> bool {
     })
 }
 
-/// Bounds simultaneous dispatches on one worker.
+/// How many dispatches [`concurrency_limit`] admits at once on a worker.
 ///
-/// By default overload is rejected with 503 and no requests are queued. Call
-/// [`Self::queue_requests`] to wait for a permit in arrival order instead;
-/// register [`super::RequestTimeout`] outside this middleware to bound that wait.
-/// Clones share the same permits. The permit is released on success, failure,
-/// unwinding, or cancellation of dispatch; a returned streaming response does
-/// not retain it. Use server connection admission to bound ongoing network activity.
-#[derive(Clone)]
-pub struct ConcurrencyLimit {
+/// Its permits live in the registered middleware, so each worker counts its
+/// own dispatches.
+pub struct ConcurrencyOptions {
     permits: Rc<Semaphore>,
-    limit: usize,
     queue: bool,
 }
 
-impl ConcurrencyLimit {
-    /// Creates a worker-local dispatch limit with no waiting queue.
+impl ConcurrencyOptions {
+    /// Admits at most `limit` dispatches at once, rejecting the rest with 503.
     ///
     /// Limits above [`Semaphore::MAX_PERMITS`] are clamped to it.
     pub fn new(limit: NonZeroUsize) -> Self {
-        let limit = limit.get().min(Semaphore::MAX_PERMITS);
         Self {
-            permits: Rc::new(Semaphore::new(limit)),
-            limit,
+            permits: Rc::new(Semaphore::new(limit.get().min(Semaphore::MAX_PERMITS))),
             queue: false,
         }
     }
@@ -102,28 +75,35 @@ impl ConcurrencyLimit {
     /// Waits for a free permit, first come first served, instead of returning 503.
     ///
     /// Waiting is unbounded unless an outer deadline cancels dispatch.
-    pub fn queue_requests(mut self) -> Self {
+    #[must_use]
+    pub fn queue(mut self) -> Self {
         self.queue = true;
         self
     }
-
-    /// Returns dispatches currently holding a permit.
-    pub fn active(&self) -> usize {
-        self.limit - self.permits.available_permits()
-    }
 }
 
-impl Middleware for ConcurrencyLimit {
-    async fn handle(&self, request: &mut Request, next: Next<'_>, _: Dependencies<'_>) -> Result<Response, Error> {
-        // The semaphore is never closed, so acquisition fails only on overload.
-        let permit = if self.queue {
-            self.permits.acquire().await.ok()
-        } else {
-            self.permits.try_acquire().ok()
-        };
-        let Some(_permit) = permit else {
-            return Err(Error::status(StatusCode::SERVICE_UNAVAILABLE));
-        };
-        Ok(next.run(request).await)
-    }
+/// Bounds simultaneous dispatches on one worker.
+///
+/// By default overload is rejected with 503 and no requests are queued; see
+/// [`ConcurrencyOptions::queue`]. Register `request_timeout` outside this
+/// middleware to bound a queued wait. The permit is released on success,
+/// failure, unwinding, or cancellation of dispatch; a returned streaming
+/// response does not retain it. Use server connection admission to bound
+/// ongoing network activity.
+#[crate::dispatch::middleware(crate = "crate")]
+pub async fn concurrency_limit(
+    request: &mut Request,
+    next: Next<'_>,
+    options: &ConcurrencyOptions,
+) -> Result<Response, Error> {
+    // The semaphore is never closed, so acquisition fails only on overload.
+    let permit = if options.queue {
+        options.permits.acquire().await.ok()
+    } else {
+        options.permits.try_acquire().ok()
+    };
+    let Some(_permit) = permit else {
+        return Err(Error::status(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    Ok(next.run(request).await)
 }

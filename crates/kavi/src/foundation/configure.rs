@@ -5,12 +5,11 @@ use http::StatusCode;
 use crate::{
     Error, ErrorHandler, HttpStatus,
     config::{Config, Environment, Sections},
-    dispatch::{Middleware, MiddlewareFactory, defer_middleware},
     routing::Router,
     services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
 };
 
-use super::{Blueprint, Errors, blueprint::Hooks};
+use super::{Blueprint, Errors, MiddlewareStack, blueprint::Hooks};
 
 /// An application's configuration, prepared once per process.
 ///
@@ -38,6 +37,7 @@ use super::{Blueprint, Errors, blueprint::Hooks};
 ///     })
 ///     .with_routes(|router| {
 ///         router.get("/", home);
+///         Ok(())
 ///     })
 ///     .prepare()
 ///     .await?;
@@ -62,25 +62,6 @@ pub struct Configuration {
 type SectionsHook = Box<dyn FnOnce(&mut Sections) + Send>;
 /// Registers services, once per process.
 type RegisterHook = Box<dyn FnOnce(&mut Registrar<'_>) + Send>;
-
-/// The application middleware of one worker, which runs before routing.
-///
-/// Register middleware here that must see every request before a route is
-/// selected, such as path normalization, method overrides, or trusted proxies.
-/// Middleware that should only wrap routes belongs on the router.
-#[derive(Default)]
-pub struct MiddlewareStack {
-    pub(super) middleware: Vec<MiddlewareFactory>,
-}
-
-impl MiddlewareStack {
-    /// Appends middleware in execution order.
-    #[track_caller]
-    pub fn push(&mut self, middleware: impl Middleware) -> &mut Self {
-        self.middleware.push(defer_middleware(middleware));
-        self
-    }
-}
 
 /// An application hook run on every worker after the providers boot.
 pub(super) trait Booted: Send + Sync {
@@ -132,14 +113,27 @@ impl Configuration {
         self
     }
 
-    /// Adds application middleware, which runs before routing, on every worker.
-    pub fn with_middleware(mut self, add: impl Fn(&mut MiddlewareStack) + Send + Sync + 'static) -> Self {
+    /// Builds the application middleware, which runs before routing, on every worker.
+    ///
+    /// Only the application adds middleware to this stack; packages export
+    /// theirs for the application to place. Several hooks run in order.
+    ///
+    /// # Errors
+    /// A failure returned by the hook, such as an invalid options builder or
+    /// a [`super::StackError`], stops the worker's build.
+    pub fn with_middleware(
+        mut self,
+        add: impl Fn(&mut MiddlewareStack) -> Result<(), Error> + Send + Sync + 'static,
+    ) -> Self {
         self.hooks.middleware.push(Box::new(add));
         self
     }
 
     /// Adds the application's routes on every worker, after every provider's.
-    pub fn with_routes(mut self, add: impl Fn(&mut Router) + Send + Sync + 'static) -> Self {
+    ///
+    /// # Errors
+    /// A failure returned by the hook stops the worker's build.
+    pub fn with_routes(mut self, add: impl Fn(&mut Router) -> Result<(), Error> + Send + Sync + 'static) -> Self {
         self.hooks.routes.push(Box::new(add));
         self
     }

@@ -56,8 +56,12 @@ pub trait Provider: Send + Sync + 'static {
     }
 
     /// Adds this provider's routes and router middleware to a worker's router.
-    fn routes(&self, router: &mut Router) {
+    ///
+    /// # Errors
+    /// Returns a failure that stops the worker's build.
+    fn routes(&self, router: &mut Router) -> Result<(), Error> {
         let _ = router;
+        Ok(())
     }
 
     /// Runs on each worker once its services are built.
@@ -75,7 +79,7 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn config(&self, sections: &mut Sections);
     fn register(&self, services: &mut Registrar<'_>);
-    fn routes(&self, router: &mut Router);
+    fn routes(&self, router: &mut Router) -> Result<(), Error>;
     fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
 }
 
@@ -96,8 +100,8 @@ impl<P: Provider> ErasedProvider for P {
     }
 
     #[inline]
-    fn routes(&self, router: &mut Router) {
-        Provider::routes(self, router);
+    fn routes(&self, router: &mut Router) -> Result<(), Error> {
+        Provider::routes(self, router)
     }
 
     #[inline]

@@ -1,30 +1,24 @@
 use std::net::IpAddr;
 
 use crate::{
-    dispatch::{Middleware, Next},
+    Error,
+    dispatch::Next,
     http::{MetadataError, Request, Response, apply_forwarded},
-    services::Dependencies,
 };
 
-/// Applies RFC 7239 Forwarded metadata through an explicitly trusted proxy chain.
-///
-/// `F` decides which peer IP addresses are trusted. No proxies are implicitly
-/// trusted, including loopback. Traversal starts at the socket peer and follows
-/// rightmost elements until the first untrusted, unknown, or obfuscated node.
-/// Values to its left cannot affect the origin. Each trusted proxy must append or
-/// replace its own element correctly and protect its connection to Kavi.
-/// Nonstandard X-Forwarded fields are ignored because they cannot be correlated
-/// reliably with RFC 7239 elements. Register before routing and origin consumers.
-/// Socket facts and the request URI remain unchanged.
-pub struct TrustedProxies<F> {
-    trusted: F,
+/// The peers [`trusted_proxies`] accepts forwarding metadata from.
+pub struct ProxyOptions {
+    trusted: Box<dyn Fn(IpAddr) -> bool>,
 }
 
-impl<F: Fn(IpAddr) -> bool> TrustedProxies<F> {
-    /// Creates a policy using an application-selected peer trust predicate.
-    #[inline]
-    pub fn new(trusted: F) -> Self {
-        Self { trusted }
+impl ProxyOptions {
+    /// Trusts the peers `trusted` accepts.
+    ///
+    /// No proxies are implicitly trusted, including loopback.
+    pub fn new(trusted: impl Fn(IpAddr) -> bool + 'static) -> Self {
+        Self {
+            trusted: Box::new(trusted),
+        }
     }
 
     /// Applies trusted forwarding metadata without running a middleware chain.
@@ -43,15 +37,17 @@ impl<F: Fn(IpAddr) -> bool> TrustedProxies<F> {
     }
 }
 
-impl<F: Fn(IpAddr) -> bool + 'static> Middleware for TrustedProxies<F> {
-    #[inline]
-    async fn handle(
-        &self,
-        request: &mut Request,
-        next: Next<'_>,
-        _: Dependencies<'_>,
-    ) -> Result<Response, crate::Error> {
-        self.apply(request)?;
-        Ok(next.run(request).await)
-    }
+/// Applies RFC 7239 Forwarded metadata through an explicitly trusted proxy chain.
+///
+/// Traversal starts at the socket peer and follows rightmost elements until the
+/// first untrusted, unknown, or obfuscated node. Values to its left cannot
+/// affect the origin. Each trusted proxy must append or replace its own element
+/// correctly and protect its connection to Kavi. Nonstandard X-Forwarded fields
+/// are ignored because they cannot be correlated reliably with RFC 7239
+/// elements. Register before routing and origin consumers. Socket facts and the
+/// request URI remain unchanged.
+#[crate::dispatch::middleware(crate = "crate")]
+pub async fn trusted_proxies(request: &mut Request, next: Next<'_>, options: &ProxyOptions) -> Result<Response, Error> {
+    options.apply(request)?;
+    Ok(next.run(request).await)
 }

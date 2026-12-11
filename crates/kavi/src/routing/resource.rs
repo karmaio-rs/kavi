@@ -2,7 +2,7 @@ use std::panic::Location;
 
 use super::{BuildError, Group, Pattern, PatternError, Route, Router};
 use crate::{
-    dispatch::{Controller, Middleware},
+    dispatch::{Controller, IntoMiddleware},
     http::Method,
 };
 
@@ -141,7 +141,7 @@ impl<'a> ResourceRoutes<'a> {
     /// It covers actions registered before or after this call. It does not wrap
     /// routing misses, generated routing errors, or sibling routes.
     #[track_caller]
-    pub fn middleware<M: Middleware>(&mut self, middleware: M) -> &mut Self {
+    pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         self.router.middleware(middleware);
         self
     }

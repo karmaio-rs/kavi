@@ -5,7 +5,7 @@
 //! [`extract`] contains extractor traits, values, and their typed errors;
 //! [`response`] contains response types implementing [`IntoResponse`]. Streaming messages
 //! use [`Body`]. With the `cookies` feature, request cookies are read and
-//! response cookies are queued; register `middleware::CookieMiddleware` so a
+//! response cookies are queued; register `middleware::cookies` so a
 //! registered cookie processor emits that queue.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
 //! With the `typed-headers` feature, `extract::TypedHeader` decodes headers
@@ -21,7 +21,7 @@
 //! [`crate::context::Context`].
 //! [`crate::Application`] captures origin metadata before middleware;
 //! [`crate::foundation::server`] supplies actual transport facts.
-//! [`crate::http::middleware::TrustedProxies`] explicitly establishes which forwarding peers are trusted.
+//! [`trusted_proxies`](crate::http::middleware::trusted_proxies) explicitly establishes which forwarding peers are trusted.
 //! Metadata is read through [`RequestExt`]; its storage type is internal.
 //! Pass synthetic requests through Application for the same initialization.
 //! Routing does not capture or validate origins.

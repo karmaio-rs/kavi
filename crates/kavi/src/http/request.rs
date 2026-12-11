@@ -189,7 +189,7 @@ pub trait RequestExt {
     ///
     /// Pass the application's [`Processor`], injected as `&Processor`. The jar
     /// copies the `Cookie` header, parses incoming cookies when read, and
-    /// queues response cookies for [`crate::http::middleware::CookieMiddleware`]
+    /// queues response cookies for [`cookies`](crate::http::middleware::cookies)
     /// to emit. [`Self::extract_head_with`] supplies the same jar when given the
     /// processor as its options. Body extraction can run while the jar is open.
     /// Available with the `cookies` feature.

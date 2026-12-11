@@ -1,7 +1,7 @@
 //! Server-side cookies backed by Biscotti.
 //!
 //! [`CookieJar`] reads request cookies and queues response cookies. Register
-//! [`crate::http::middleware::CookieMiddleware`] outside every cookie-producing
+//! [`cookies`](crate::http::middleware::cookies) outside every cookie-producing
 //! handler and middleware in the scope. The application's services own one
 //! [`Processor`], and the middleware borrows it when it emits. Handlers inject
 //! the same processor as `&Processor` and pass it to
@@ -40,7 +40,7 @@ use super::{Request, RequestExt, Response, extract::FromRequestHead};
 ///
 /// Obtain a jar with [`RequestExt::cookies`] or [`FromRequestHead`] through
 /// [`RequestExt::extract_head_with`], passing the processor. Both succeed only
-/// after [`crate::http::middleware::CookieMiddleware`] has marked the request.
+/// after [`cookies`](crate::http::middleware::cookies) has marked the request.
 /// The borrowed processor must be the registered service, because emission
 /// uses that same value. Opening the jar copies the `Cookie` header
 /// values and leaves the request free, so body extraction can run while the
@@ -56,7 +56,7 @@ impl<'processor> CookieJar<'processor> {
     ///
     /// # Errors
     /// Returns [`CookieError::Disabled`] when this request did not pass through
-    /// [`crate::http::middleware::CookieMiddleware`].
+    /// [`cookies`](crate::http::middleware::cookies).
     #[inline]
     pub(crate) fn open(request: &Request, processor: &'processor Processor) -> Result<Self, CookieError> {
         if !is_enabled(request) {
@@ -102,7 +102,7 @@ impl<'processor> CookieJar<'processor> {
         Ok(cookies)
     }
 
-    /// Queues one response cookie for [`crate::http::middleware::CookieMiddleware`] to emit.
+    /// Queues one response cookie for [`cookies`](crate::http::middleware::cookies) to emit.
     ///
     /// Accepts a response cookie or a name/value pair. A later queue with the
     /// same name, path, and domain replaces the earlier one. The cookie must
@@ -113,7 +113,7 @@ impl<'processor> CookieJar<'processor> {
         queue_cookie(response, cookie.into());
     }
 
-    /// Queues a removal cookie for [`crate::http::middleware::CookieMiddleware`] to emit.
+    /// Queues a removal cookie for [`cookies`](crate::http::middleware::cookies) to emit.
     ///
     /// The removal is identified by name, path, and domain. Pass a
     /// [`RemovalCookie`] or a [`ResponseCookieId`].
@@ -136,7 +136,7 @@ impl<'request, 'processor> FromRequestHead<'request, 'processor, Processor> for 
 /// A failure while reading request cookies or opening a jar without middleware.
 #[derive(Debug, thiserror::Error)]
 pub enum CookieError {
-    /// [`crate::http::middleware::CookieMiddleware`] did not run for this request.
+    /// [`cookies`](crate::http::middleware::cookies) did not run for this request.
     #[error("cookie middleware is not registered for this request")]
     Disabled,
     /// A `Cookie` header contains bytes that cannot be read as header text.
@@ -147,13 +147,13 @@ pub enum CookieError {
     Parse(#[from] biscotti::errors::ParseError),
 }
 
-/// Records that [`crate::http::middleware::CookieMiddleware`] will emit this request's cookie queue.
+/// Records that [`cookies`](crate::http::middleware::cookies) will emit this request's cookie queue.
 #[inline]
 pub(crate) fn mark_enabled(request: &mut Request) {
     request.extensions_mut().insert(CookiesEnabled);
 }
 
-/// Reports whether [`crate::http::middleware::CookieMiddleware`] marked this request.
+/// Reports whether [`cookies`](crate::http::middleware::cookies) marked this request.
 #[inline]
 fn is_enabled(request: &Request) -> bool {
     request.extensions().get::<CookiesEnabled>().is_some()
@@ -191,7 +191,7 @@ pub(crate) fn emit_cookies(
     Ok(())
 }
 
-/// Marker recorded by [`crate::http::middleware::CookieMiddleware`].
+/// Marker recorded by [`cookies`](crate::http::middleware::cookies).
 ///
 /// [`http::Extensions`] stores `Clone + Send + Sync` values. This marker meets
 /// that bound and carries no processor; the middleware borrows that from the

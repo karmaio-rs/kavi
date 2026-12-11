@@ -12,7 +12,8 @@ use super::{DispatchFuture, Next};
 /// implements this trait for a type named after the function. Implementing it
 /// by hand is reserved for that macro.
 ///
-/// Middleware lends its mutable request borrow to [`Next::run`]. After that await completes it can inspect the request
+/// Middleware lends its mutable request borrow to [`Next::run`] or
+/// [`Next::try_run`]. After that await completes it can inspect the request
 /// again and modify the owned response. Returning without invoking Next
 /// short-circuits the chain; returning an [`Error`] hands it to the
 /// application's [`crate::ErrorHandler`], which renders it for the middleware

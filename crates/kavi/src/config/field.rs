@@ -1,0 +1,129 @@
+//! Loading one section field; used by `#[derive(Section)]`.
+
+use super::{Environment, FromEnv, Problem, ProblemKind, Secret, ValueError, environment::Lookup};
+
+/// How one field is read: its variable, default, and list separator.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldSpec {
+    /// The environment variable.
+    pub variable: &'static str,
+    /// The text used when the variable is unset.
+    pub default: Option<&'static str>,
+    /// The separator for list fields; `,` when not given.
+    pub separator: Option<&'static str>,
+}
+
+/// The text a field is parsed from, and where it came from.
+pub enum Source<'a> {
+    /// The variable is unset and the field has no default.
+    Missing,
+    /// The variable's value.
+    Variable(&'a str),
+    /// The field's default.
+    Default(&'a str),
+}
+
+/// A type a section field can have.
+///
+/// Implemented for every [`FromEnv`] type, and for `Option`, `Vec`, and
+/// [`Secret`] around them.
+pub trait Field: Sized {
+    /// Builds the field's value from its source.
+    ///
+    /// # Errors
+    /// Returns why the source isn't a valid value.
+    fn load(source: Source<'_>, spec: &FieldSpec) -> Result<Self, ProblemKind>;
+}
+
+impl<T: FromEnv> Field for T {
+    fn load(source: Source<'_>, _: &FieldSpec) -> Result<Self, ProblemKind> {
+        parse(source, T::from_env)
+    }
+}
+
+/// An unset variable, or one set to the empty string, is `None`.
+impl<T: FromEnv> Field for Option<T> {
+    fn load(source: Source<'_>, _: &FieldSpec) -> Result<Self, ProblemKind> {
+        match source {
+            Source::Missing => Ok(None),
+            Source::Variable(text) | Source::Default(text) if text.trim().is_empty() => Ok(None),
+            source => parse(source, T::from_env).map(Some),
+        }
+    }
+}
+
+/// Splits the text on the separator and parses each trimmed item. An empty
+/// value is an empty list.
+impl<T: FromEnv> Field for Vec<T> {
+    fn load(source: Source<'_>, spec: &FieldSpec) -> Result<Self, ProblemKind> {
+        let separator = spec.separator.unwrap_or(",");
+        parse(source, |text| {
+            if text.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            text.split(separator)
+                .enumerate()
+                .map(|(index, item)| {
+                    T::from_env(item.trim())
+                        .map_err(|error| ValueError::new(format!("item {} is invalid: {error}", index + 1)))
+                })
+                .collect()
+        })
+    }
+}
+
+impl<T: Field> Field for Secret<T> {
+    #[inline]
+    fn load(source: Source<'_>, spec: &FieldSpec) -> Result<Self, ProblemKind> {
+        T::load(source, spec).map(Secret::new)
+    }
+}
+
+fn parse<T>(source: Source<'_>, parse: impl FnOnce(&str) -> Result<T, ValueError>) -> Result<T, ProblemKind> {
+    match source {
+        Source::Missing => Err(ProblemKind::Missing),
+        Source::Variable(text) => parse(text).map_err(ProblemKind::Invalid),
+        Source::Default(text) => parse(text).map_err(ProblemKind::InvalidDefault),
+    }
+}
+
+/// Collects every field's problem while one section loads.
+pub struct Loader<'a> {
+    environment: &'a Environment,
+    section: &'static str,
+    problems: &'a mut Vec<Problem>,
+}
+
+impl<'a> Loader<'a> {
+    pub(crate) fn new(environment: &'a Environment, section: &'static str, problems: &'a mut Vec<Problem>) -> Self {
+        Self {
+            environment,
+            section,
+            problems,
+        }
+    }
+
+    /// Loads one field, recording its problem and returning `None` when it fails.
+    pub fn field<T: Field>(&mut self, spec: FieldSpec) -> Option<T> {
+        let source = match self.environment.lookup(spec.variable) {
+            Lookup::Text(text) => Source::Variable(text),
+            Lookup::NotUnicode => {
+                self.record(
+                    &spec,
+                    ProblemKind::Invalid(ValueError::new("the value isn't valid UTF-8")),
+                );
+                return None;
+            }
+            Lookup::Missing => spec.default.map_or(Source::Missing, Source::Default),
+        };
+        T::load(source, &spec).map_err(|kind| self.record(&spec, kind)).ok()
+    }
+
+    fn record(&mut self, spec: &FieldSpec, kind: ProblemKind) {
+        self.problems.push(Problem {
+            section: self.section,
+            variable: spec.variable,
+            kind,
+        });
+    }
+}

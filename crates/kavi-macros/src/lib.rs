@@ -11,6 +11,7 @@ mod generics;
 mod handler;
 mod http_status;
 mod return_type;
+mod section;
 mod typed_path;
 
 /// Exposes a struct's fields as borrowed application dependencies by exact type.
@@ -155,6 +156,21 @@ pub fn derive_typed_path(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(HttpStatus, attributes(status, http_status))]
 pub fn derive_http_status(input: TokenStream) -> TokenStream {
     http_status::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Implements `kavi::config::Section`, loading a struct's fields from environment variables.
+///
+/// Every field takes `#[env("VARIABLE")]`. Add `default = "text"` to use that
+/// text when the variable is unset, parsed exactly like the variable would be,
+/// and `separator = ";"` to split a `Vec` field on something other than `,`.
+/// Fields have any type implementing `kavi::config::FromEnv`, or an `Option`,
+/// `Vec`, or `Secret` of one. Fields may be conditionally compiled.
+/// `#[section(crate = "framework_alias")]` supports a renamed Kavi crate.
+#[proc_macro_derive(Section, attributes(env, section))]
+pub fn derive_section(input: TokenStream) -> TokenStream {
+    section::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

@@ -33,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod context;
 pub mod dispatch;
 pub mod foundation;

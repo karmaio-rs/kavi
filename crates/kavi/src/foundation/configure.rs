@@ -4,7 +4,7 @@ use http::StatusCode;
 
 use crate::{
     Error, ErrorHandler, HttpStatus,
-    config::{Config, Environment, Sections},
+    config::{AppConfig, Config, Environment, Sections, default_base_path},
     routing::Routing,
     services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
 };
@@ -35,7 +35,7 @@ use super::{Blueprint, Errors, MiddlewareStack, blueprint::Hooks};
 ///     .with_services(|services| {
 ///         services.instance(Greeting("Hello"));
 ///     })
-///     .with_routing(|routing| {
+///     .with_routing(|routing, _config| {
 ///         routing.web(|route| {
 ///             route.get("/", home);
 ///         });
@@ -118,14 +118,16 @@ impl Configuration {
     /// Builds the application middleware, which runs before routing, on every worker.
     ///
     /// Only the application adds middleware to this stack; packages export
-    /// theirs for the application to place. Several hooks run in order.
+    /// theirs for the application to place. Several hooks run in order. The
+    /// hook receives the loaded configuration, so it can add middleware only in
+    /// some environments.
     ///
     /// # Errors
     /// A failure returned by the hook, such as an invalid options builder or
     /// a [`super::StackError`], stops the worker's build.
     pub fn with_middleware(
         mut self,
-        add: impl Fn(&mut MiddlewareStack) -> Result<(), Error> + Send + Sync + 'static,
+        add: impl Fn(&mut MiddlewareStack, &Config) -> Result<(), Error> + Send + Sync + 'static,
     ) -> Self {
         self.hooks.middleware.push(Box::new(add));
         self
@@ -135,17 +137,21 @@ impl Configuration {
     /// provider's routes: web routes, API routes under `/api`, and plain ones.
     ///
     /// ```rust,ignore
-    /// Application::configure().with_routing(|routing| {
+    /// Application::configure().with_routing(|routing, _config| {
     ///     routing.web(web::routes).api(api::routes);
     ///     Ok(())
     /// })
     /// ```
     ///
-    /// Several hooks add to the same [`Routing`].
+    /// Several hooks add to the same [`Routing`]. The hook receives the loaded
+    /// configuration, so it can register some routes only in some environments.
     ///
     /// # Errors
     /// A failure returned by the hook stops the worker's build.
-    pub fn with_routing(mut self, add: impl Fn(&mut Routing) -> Result<(), Error> + Send + Sync + 'static) -> Self {
+    pub fn with_routing(
+        mut self,
+        add: impl Fn(&mut Routing, &Config) -> Result<(), Error> + Send + Sync + 'static,
+    ) -> Self {
         self.hooks.routes.push(Box::new(add));
         self
     }
@@ -196,7 +202,9 @@ impl Configuration {
         self
     }
 
-    /// Loads config sections from `environment` instead of the process environment.
+    /// Loads config sections from `environment` instead of the process environment and `.env`.
+    ///
+    /// No `.env` file is read when an environment is given.
     pub fn environment(mut self, environment: Environment) -> Self {
         self.environment = Some(environment);
         self
@@ -229,7 +237,9 @@ impl Configuration {
 
     /// Prepares the application once per process.
     ///
-    /// In order: every declared config section is loaded, every service is
+    /// In order: the process environment is read, with the `.env` file in the
+    /// base directory beneath it (`APP_BASE_PATH`, or the working directory),
+    /// every declared config section is loaded, every service is
     /// registered, the binding table is checked for missing dependencies,
     /// captive dependencies, and cycles, and the shared services are built.
     /// Call it inside a Karmaio runtime, then build each worker's application
@@ -240,8 +250,12 @@ impl Configuration {
     /// or the first shared service that fails to build. Shared services built
     /// before a failure are shut down first.
     pub async fn prepare(self) -> Result<Blueprint, Error> {
-        let environment = self.environment.unwrap_or_else(Environment::process);
+        let environment = match self.environment {
+            Some(environment) => environment,
+            None => process_environment()?,
+        };
         let mut sections = Sections::new();
+        sections.add::<AppConfig>();
         for provider in &self.providers {
             provider.config(&mut sections);
         }
@@ -285,4 +299,17 @@ impl Configuration {
             self.errors,
         ))
     }
+}
+
+/// Reads the process environment with the base directory's `.env` file beneath it.
+///
+/// The base directory comes from `APP_BASE_PATH` in the process environment,
+/// because `.env` can't name the directory it is read from.
+fn process_environment() -> Result<Environment, Error> {
+    let process = Environment::process();
+    let base = process
+        .get("APP_BASE_PATH")
+        .filter(|path| !path.trim().is_empty())
+        .map_or_else(default_base_path, std::path::PathBuf::from);
+    Ok(process.dotenv(base.join(".env"))?)
 }

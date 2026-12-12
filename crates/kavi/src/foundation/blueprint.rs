@@ -52,9 +52,9 @@ pub(super) struct Hooks {
 }
 
 /// Adds application middleware on a worker.
-pub(super) type MiddlewareHook = Box<dyn Fn(&mut MiddlewareStack) -> Result<(), Error> + Send + Sync>;
+pub(super) type MiddlewareHook = Box<dyn Fn(&mut MiddlewareStack, &Config) -> Result<(), Error> + Send + Sync>;
 /// Registers the application's route files on a worker.
-pub(super) type RoutesHook = Box<dyn Fn(&mut Routing) -> Result<(), Error> + Send + Sync>;
+pub(super) type RoutesHook = Box<dyn Fn(&mut Routing, &Config) -> Result<(), Error> + Send + Sync>;
 
 const _: () = {
     const fn shareable<T: Send + Sync>() {}
@@ -132,7 +132,7 @@ impl Blueprint {
         let inner = &*self.0;
         let mut stack = MiddlewareStack::default();
         for add in &inner.hooks.middleware {
-            add(&mut stack).map_err(|error| error.context("building the application middleware"))?;
+            add(&mut stack, &inner.config).map_err(|error| error.context("building the application middleware"))?;
         }
         let mut router = Router::new();
         for provider in &inner.providers {
@@ -142,7 +142,7 @@ impl Blueprint {
         }
         let mut routing = Routing::default();
         for add in &inner.hooks.routes {
-            add(&mut routing).map_err(|error| error.context("adding the application's routes"))?;
+            add(&mut routing, &inner.config).map_err(|error| error.context("adding the application's routes"))?;
         }
         routing.register(&mut router);
 

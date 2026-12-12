@@ -64,7 +64,7 @@ impl DefaultsOptions {
 /// ```rust
 /// use kavi::{Application, http::middleware::{DefaultsOptions, defaults, method_override}};
 ///
-/// let configuration = Application::configure().with_middleware(|stack| {
+/// let configuration = Application::configure().with_middleware(|stack, _config| {
 ///     stack.push(defaults(DefaultsOptions::new()));
 ///     stack.remove::<method_override>()?;
 ///     Ok(())

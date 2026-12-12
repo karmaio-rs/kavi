@@ -40,6 +40,8 @@
 //! [`Secret`] of such a type. Values are read from the process environment by
 //! default; see [`Environment`].
 
+mod app;
+mod dotenv;
 mod environment;
 mod field;
 mod secret;
@@ -57,6 +59,9 @@ use crate::{
     services::{Descriptor, ServiceRef},
 };
 
+pub(crate) use app::default_base_path;
+pub use app::{AppConfig, AppEnvironment, paths};
+pub use dotenv::{DotenvError, DotenvProblem};
 pub use environment::Environment;
 pub use field::{Field, FieldSpec, Loader, Source};
 pub use kavi_macros::Section;
@@ -85,7 +90,7 @@ pub use value::{FromEnv, ValueError};
 /// # Errors
 /// Returns an error outside every unit of work, or when section `T` wasn't
 /// declared.
-pub fn section<T: Section>() -> Result<ServiceRef<T>, Error> {
+pub fn section<T: Send + Sync + 'static>() -> Result<ServiceRef<T>, Error> {
     context::current()?.app().services.built::<T>()
 }
 
@@ -118,8 +123,11 @@ pub struct Sections {
 
 struct Declared {
     type_id: TypeId,
-    load: fn(&Environment, &mut Vec<Problem>) -> Option<Loaded>,
+    load: Box<LoadFn>,
 }
+
+/// Loads one declared section, recording its problems.
+type LoadFn = dyn Fn(&Environment, &mut Vec<Problem>) -> Option<Loaded>;
 
 /// One loaded section, shared by every worker.
 struct Loaded {
@@ -137,13 +145,67 @@ impl Sections {
     }
 
     /// Declares that the application reads section `T`.
+    ///
+    /// Declaring a section that is already declared keeps the first declaration.
     pub fn add<T: Section>(&mut self) -> &mut Self {
         let type_id = TypeId::of::<T>();
         if self.declared.iter().all(|declared| declared.type_id != type_id) {
             self.declared.push(Declared {
                 type_id,
-                load: load::<T>,
+                load: Box::new(load::<T>),
             });
+        }
+        self
+    }
+
+    /// Declares a section that code builds, for settings environment variables can't express.
+    ///
+    /// `build` runs in the same pass as every other section. Read variables
+    /// through the [`Loader`], with [`Loader::field`] or [`Loader::environment`],
+    /// and record problems with [`Loader::invalid`]; returning `None` without a
+    /// recorded problem reports the section as invalid. `T` doesn't implement
+    /// [`Section`], but it is injected and looked up like one. A later
+    /// computation of the same type replaces an earlier declaration, so the
+    /// application can replace a provider's section.
+    ///
+    /// ```rust
+    /// use kavi::config::{Config, Environment, FieldSpec, Sections};
+    ///
+    /// struct Replicas(Vec<String>);
+    ///
+    /// let mut sections = Sections::new();
+    /// sections.compute(|loader| {
+    ///     let primary: String = loader.field(FieldSpec::new("DATABASE_URL"))?;
+    ///     let mut urls = vec![primary];
+    ///     urls.extend(loader.environment().get("REPLICA_URL").map(str::to_owned));
+    ///     Some(Replicas(urls))
+    /// });
+    /// let config = Config::load(&sections, &Environment::empty().set("DATABASE_URL", "postgres://db"))?;
+    /// assert_eq!(config.get::<Replicas>().unwrap().0, ["postgres://db"]);
+    /// # Ok::<(), kavi::config::ConfigError>(())
+    /// ```
+    pub fn compute<T, F>(&mut self, build: F) -> &mut Self
+    where
+        T: Send + Sync + 'static,
+        F: Fn(&mut Loader<'_>) -> Option<T> + 'static,
+    {
+        let type_id = TypeId::of::<T>();
+        let load = Box::new(move |environment: &Environment, problems: &mut Vec<Problem>| {
+            let name = type_name::<T>();
+            let before = problems.len();
+            let value = build(&mut Loader::new(environment, name, problems));
+            if value.is_none() && problems.len() == before {
+                problems.push(Problem {
+                    section: name,
+                    variable: "",
+                    kind: ProblemKind::Invalid(ValueError::new("the section couldn't be built")),
+                });
+            }
+            Some(loaded(name, value?))
+        });
+        match self.declared.iter_mut().find(|declared| declared.type_id == type_id) {
+            Some(declared) => declared.load = load,
+            None => self.declared.push(Declared { type_id, load }),
         }
         self
     }
@@ -152,14 +214,18 @@ impl Sections {
 fn load<T: Section>(environment: &Environment, problems: &mut Vec<Problem>) -> Option<Loaded> {
     let name = type_name::<T>();
     let section = T::load(&mut Loader::new(environment, name, problems))?;
-    Some(Loaded {
-        name,
-        value: Arc::new(section),
-        descriptor: descriptor::<T>,
-    })
+    Some(loaded(name, section))
 }
 
-fn descriptor<T: Section>(value: &Arc<dyn Any + Send + Sync>) -> Option<Descriptor> {
+fn loaded<T: Send + Sync + 'static>(name: &'static str, value: T) -> Loaded {
+    Loaded {
+        name,
+        value: Arc::new(value),
+        descriptor: descriptor::<T>,
+    }
+}
+
+fn descriptor<T: Send + Sync + 'static>(value: &Arc<dyn Any + Send + Sync>) -> Option<Descriptor> {
     let value = Arc::clone(value).downcast::<T>().ok()?;
     Some(Descriptor::instance(type_name::<T>(), value))
 }
@@ -198,22 +264,22 @@ impl Config {
     }
 
     /// Returns the loaded section `T`, or `None` when it wasn't declared.
-    pub fn get<T: Section>(&self) -> Option<&T> {
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.section::<T>()?.value.downcast_ref()
     }
 
     /// Returns the loaded section `T` as a shared handle.
-    pub fn shared<T: Section>(&self) -> Option<Arc<T>> {
+    pub fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.section::<T>()?.value).downcast().ok()
     }
 
     /// Returns whether section `T` was declared and loaded.
     #[inline]
-    pub fn contains<T: Section>(&self) -> bool {
+    pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.index.contains_key(&TypeId::of::<T>())
     }
 
-    fn section<T: Section>(&self) -> Option<&Loaded> {
+    fn section<T: Send + Sync + 'static>(&self) -> Option<&Loaded> {
         self.index.get(&TypeId::of::<T>()).map(|&index| &self.sections[index])
     }
 
@@ -300,6 +366,14 @@ impl fmt::Display for Problem {
             variable,
             kind,
         } = self;
+        if variable.is_empty() {
+            return match kind {
+                ProblemKind::Invalid(reason) | ProblemKind::InvalidDefault(reason) => {
+                    write!(formatter, "`{section}` is invalid: {reason}")
+                }
+                ProblemKind::Missing => write!(formatter, "`{section}` is missing"),
+            };
+        }
         match kind {
             ProblemKind::Missing => write!(formatter, "`{variable}` is not set (needed by `{section}`)"),
             ProblemKind::Invalid(reason) => write!(formatter, "`{variable}` is invalid: {reason} (in `{section}`)"),

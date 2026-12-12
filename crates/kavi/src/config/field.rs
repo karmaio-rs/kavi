@@ -13,6 +13,34 @@ pub struct FieldSpec {
     pub separator: Option<&'static str>,
 }
 
+impl FieldSpec {
+    /// Reads `variable`, with no default and the `,` list separator.
+    #[inline]
+    pub const fn new(variable: &'static str) -> Self {
+        Self {
+            variable,
+            default: None,
+            separator: None,
+        }
+    }
+
+    /// Uses `default` when the variable is unset. It is parsed like the variable would be.
+    #[inline]
+    #[must_use]
+    pub const fn default(mut self, default: &'static str) -> Self {
+        self.default = Some(default);
+        self
+    }
+
+    /// Splits list fields on `separator` instead of `,`.
+    #[inline]
+    #[must_use]
+    pub const fn separator(mut self, separator: &'static str) -> Self {
+        self.separator = Some(separator);
+        self
+    }
+}
+
 /// The text a field is parsed from, and where it came from.
 pub enum Source<'a> {
     /// The variable is unset and the field has no default.
@@ -117,6 +145,30 @@ impl<'a> Loader<'a> {
             Lookup::Missing => spec.default.map_or(Source::Missing, Source::Default),
         };
         T::load(source, &spec).map_err(|kind| self.record(&spec, kind)).ok()
+    }
+
+    /// Returns the environment sections are loaded from.
+    #[inline]
+    pub fn environment(&self) -> &'a Environment {
+        self.environment
+    }
+
+    /// Records that `variable` is invalid, for a computed section's own checks.
+    pub fn invalid(&mut self, variable: &'static str, reason: impl Into<std::borrow::Cow<'static, str>>) {
+        self.problems.push(Problem {
+            section: self.section,
+            variable,
+            kind: ProblemKind::Invalid(ValueError::new(reason)),
+        });
+    }
+
+    /// Records that `variable` is required but unset, for a computed section's own checks.
+    pub fn missing(&mut self, variable: &'static str) {
+        self.problems.push(Problem {
+            section: self.section,
+            variable,
+            kind: ProblemKind::Missing,
+        });
     }
 
     fn record(&mut self, spec: &FieldSpec, kind: ProblemKind) {

@@ -26,7 +26,7 @@ type RouteFile = Box<dyn FnOnce(&mut Router)>;
 ///
 /// # async fn configure() -> Result<(), kavi::Error> {
 /// let blueprint = Application::configure()
-///     .with_routing(|routing| {
+///     .with_routing(|routing, _config| {
 ///         routing.web(web::routes).api(api::routes);
 ///         Ok(())
 ///     })

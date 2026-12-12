@@ -57,6 +57,7 @@ pub mod support;
 pub mod task;
 pub mod url;
 
+pub use config::paths;
 pub use config::section as config;
 pub use context::report;
 pub use foundation::Error;

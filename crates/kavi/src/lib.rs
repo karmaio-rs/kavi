@@ -5,8 +5,15 @@
 //! [`foundation::server`] adapts accepted transports to the application.
 //! [`Error`] provides the shared framework error contract.
 //!
-//! An application is configured with [`Application::configure`], prepared once
-//! per process into a [`Blueprint`], and built on each worker. Packages plug in
+//! An application is configured with [`Application::configure`] in the
+//! application's `src/app.rs`, and its `main` calls
+//! [`foundation::Configuration::run`], which owns the process: it reads the
+//! environment and `.env`, prepares the application once per process into a
+//! [`Blueprint`], builds it on every worker thread, and runs the registered
+//! [`foundation::Host`]s until a stop signal. Kavi itself binds no sockets: a
+//! host, such as the optional bundled HTTP/1 server, accepts connections and
+//! feeds them to [`Application::http_service`], which any Vakya connection
+//! driver accepts. Packages plug in
 //! through [`Provider`]s. [`config`](mod@config) loads typed sections from the
 //! environment, and [`services`] holds each worker's registry: controllers,
 //! middleware, and factories declare the services they need as parameters, and

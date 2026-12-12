@@ -14,7 +14,7 @@ use crate::{
     services::{ErasedProvider, Services, SharedValue, Table},
 };
 
-use super::{Application, Errors, MiddlewareStack, application::AppParts, configure::Booted};
+use super::{Application, Errors, MiddlewareStack, application::AppParts, configure::Booted, host::ErasedHost};
 
 /// A prepared application, shared by every worker of the process.
 ///
@@ -49,6 +49,8 @@ pub(super) struct Hooks {
     pub(super) middleware: Vec<MiddlewareHook>,
     pub(super) routes: Vec<RoutesHook>,
     pub(super) booted: Vec<Box<dyn Booted>>,
+    /// The hosts the kernel runs on every worker.
+    pub(super) hosts: Vec<Arc<dyn ErasedHost>>,
 }
 
 /// Adds application middleware on a worker.
@@ -88,6 +90,11 @@ impl Blueprint {
     #[inline]
     pub fn config(&self) -> &Config {
         &self.0.config
+    }
+
+    /// Returns the hosts the application registered, in registration order.
+    pub(super) fn hosts(&self) -> &[Arc<dyn ErasedHost>] {
+        &self.0.hooks.hosts
     }
 
     /// Builds this worker's application.

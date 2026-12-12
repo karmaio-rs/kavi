@@ -9,7 +9,7 @@ use crate::{
     services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
 };
 
-use super::{Blueprint, Errors, MiddlewareStack, blueprint::Hooks};
+use super::{Blueprint, Errors, Host, MiddlewareStack, blueprint::Hooks};
 
 /// An application's configuration, prepared once per process.
 ///
@@ -98,6 +98,16 @@ impl Configuration {
     /// own hooks, so the application can replace anything they register.
     pub fn provider(mut self, provider: impl Provider) -> Self {
         self.providers.push(Box::new(provider));
+        self
+    }
+
+    /// Adds a host that [`Self::run`] runs on every worker, such as an HTTP server.
+    ///
+    /// Hosts declare their config sections with the application's. Several
+    /// hosts may run in one process; `serve` fails at startup when none is
+    /// registered.
+    pub fn host(mut self, host: impl Host) -> Self {
+        self.hooks.hosts.push(Arc::new(host));
         self
     }
 
@@ -210,6 +220,11 @@ impl Configuration {
         self
     }
 
+    /// Returns the environment given with [`Self::environment`], if any.
+    pub(super) fn environment_ref(&self) -> Option<&Environment> {
+        self.environment.as_ref()
+    }
+
     /// Replaces the binding for `T` with a value `make` builds on each worker.
     ///
     /// Swaps register after everything else, so they replace any binding.
@@ -259,6 +274,9 @@ impl Configuration {
         for provider in &self.providers {
             provider.config(&mut sections);
         }
+        for host in &self.hooks.hosts {
+            host.config(&mut sections);
+        }
         for declare in self.sections {
             declare(&mut sections);
         }
@@ -305,7 +323,7 @@ impl Configuration {
 ///
 /// The base directory comes from `APP_BASE_PATH` in the process environment,
 /// because `.env` can't name the directory it is read from.
-fn process_environment() -> Result<Environment, Error> {
+pub(super) fn process_environment() -> Result<Environment, Error> {
     let process = Environment::process();
     let base = process
         .get("APP_BASE_PATH")

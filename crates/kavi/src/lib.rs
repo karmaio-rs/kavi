@@ -58,6 +58,7 @@ pub mod context;
 pub mod dispatch;
 pub mod foundation;
 pub mod http;
+pub mod prelude;
 pub mod routing;
 pub mod services;
 pub mod support;

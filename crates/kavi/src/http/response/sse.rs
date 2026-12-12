@@ -1,9 +1,10 @@
 //! Server-sent event responses over native Karmaio streams.
 //!
-//! Build events with [`Event`] and return [`SseResponse`] from a controller. Enable
-//! inactivity comments with [`SseResponse::keep_alive`]. Producers own their state but
-//! need not be `Send`, `Sync`, or `Unpin`. No producer task or queue is created.
-//! Source buffering and slow-consumer policy remain application responsibilities.
+//! Build events with [`Event`] and return [`EventStream`] from a controller.
+//! Inactivity comments are sent every 15 seconds by default. Producers own
+//! their state but need not be `Send`, `Sync`, or `Unpin`. Only
+//! [`EventStream::channel`] spawns a producer task. Source buffering and
+//! slow-consumer policy remain application responsibilities.
 //!
 //! Event IDs allow clients to send `Last-Event-ID` on reconnection; applications
 //! own replay and retention. Late source errors terminate the response body and
@@ -29,68 +30,129 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, header};
-use karmaio::stream::Stream;
+use karmaio::stream::{Stream, StreamExt};
 
+use super::channel::{Channel, Sender};
 use crate::http::{
     Body, Response,
     body::{Error as BodyError, Frame, HttpBody, SizeHint, TrailerHint},
     response::IntoResponse,
 };
 
-/// A server-sent event response with optional inactivity keepalive comments.
+/// A server-sent event response (`text/event-stream`).
 ///
-/// The stream yields `Result<Event, E>`, including `E = Infallible`. Errors use
-/// [`BodyError::from_body`] without requiring thread-safe sources. Construction
-/// and response conversion do not poll the producer or register a runtime timer.
-#[derive(Debug)]
+/// Send events from an async closure with [`Self::channel`], or pass a stream
+/// to [`Self::new`] or, when it can fail, [`Self::try_new`]:
+///
+/// ```rust
+/// use kavi::http::{Event, EventStream};
+///
+/// let progress = EventStream::channel(async |sender| {
+///     for percent in [25, 50, 100] {
+///         sender.send(Event::new("progress", percent.to_string())).await?;
+///     }
+///     Ok::<_, kavi::Error>(())
+/// });
+/// ```
+///
+/// While no event arrives, a comment is sent every 15 seconds so proxies
+/// don't close the connection; configure it with [`Self::keep_alive`] or turn
+/// it off with [`Self::without_keep_alive`]. A source error ends the response
+/// body; it can't replace the already-sent status or headers. Construction
+/// and response conversion don't poll the producer or register a timer.
 #[must_use]
-pub struct SseResponse<S> {
-    stream: S,
+pub struct EventStream {
+    make: Box<dyn FnOnce(Option<KeepAlive>, Option<Event>) -> Body>,
     keep_alive: Option<KeepAlive>,
+    end: Option<Event>,
 }
 
-impl<S, E> SseResponse<S>
-where
-    S: Stream<Item = Result<Event, E>> + 'static,
-    E: Into<Box<dyn StdError + 'static>>,
-{
-    /// Creates an SSE response without keepalive comments.
-    #[inline]
-    pub fn new(stream: S) -> Self {
+impl EventStream {
+    /// Sends each event of an infallible stream.
+    pub fn new<S>(events: S) -> Self
+    where
+        S: Stream<Item = Event> + 'static,
+    {
+        Self::try_new(events.map(Ok::<Event, std::convert::Infallible>))
+    }
+
+    /// Sends each event of a fallible stream; an error ends the response.
+    pub fn try_new<S, E>(events: S) -> Self
+    where
+        S: Stream<Item = Result<Event, E>> + 'static,
+        E: Into<Box<dyn StdError + 'static>>,
+    {
         Self {
-            stream,
-            keep_alive: None,
+            make: Box::new(move |keep_alive, end| {
+                Body::new(SseBody {
+                    source: Source::Idle(events),
+                    keep_alive: keep_alive.map(Heartbeat::new),
+                    end,
+                })
+            }),
+            keep_alive: Some(KeepAlive::default()),
+            end: None,
         }
     }
-}
 
-impl<S> SseResponse<S> {
-    /// Enables comments after the configured period without an emitted event.
+    /// Sends the events an async closure sends.
+    ///
+    /// The closure starts once the response body is first read, carrying the
+    /// request's context, and stops at its current await when the client
+    /// disconnects; a later [`Sender::send`] fails with
+    /// [`super::ClientGone`], which `?` turns into a quiet stop. Any other
+    /// error is reported and ends the stream.
+    pub fn channel<F, E>(produce: F) -> Self
+    where
+        F: AsyncFnOnce(Sender<Event>) -> Result<(), E> + 'static,
+        E: Into<crate::Error> + 'static,
+    {
+        Self::try_new(Channel::new(produce))
+    }
+
+    /// Configures the comments sent while no event arrives.
     ///
     /// Ready source events, errors, and exhaustion take precedence over comments.
-    /// The pending source operation is retained while a comment is emitted.
     #[inline]
     pub fn keep_alive(mut self, keep_alive: KeepAlive) -> Self {
         self.keep_alive = Some(keep_alive);
         self
     }
+
+    /// Sends no comments while no event arrives.
+    #[inline]
+    pub fn without_keep_alive(mut self) -> Self {
+        self.keep_alive = None;
+        self
+    }
+
+    /// Sends a final event once the source is exhausted, such as one that
+    /// tells the client to close its connection instead of reconnecting.
+    #[inline]
+    pub fn end_with(mut self, event: Event) -> Self {
+        self.end = Some(event);
+        self
+    }
 }
 
-impl<S, E> IntoResponse for SseResponse<S>
-where
-    S: Stream<Item = Result<Event, E>> + 'static,
-    E: Into<Box<dyn StdError + 'static>>,
-{
+impl IntoResponse for EventStream {
     fn into_response(self) -> Response {
-        let mut response = Response::new(Body::new(SseBody {
-            source: Source::Idle(self.stream),
-            keep_alive: self.keep_alive.map(Heartbeat::new),
-        }));
+        let mut response = Response::new((self.make)(self.keep_alive, self.end));
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         response
+    }
+}
+
+impl std::fmt::Debug for EventStream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EventStream")
+            .field("keep_alive", &self.keep_alive)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
     }
 }
 
@@ -114,6 +176,15 @@ const ID: u8 = 4;
 const RETRY: u8 = 8;
 
 impl Event {
+    /// Creates an event named `name` carrying `data`, a shorthand for
+    /// `Event::default().event(name).data(data)`.
+    ///
+    /// # Panics
+    /// Panics if the name contains CR or LF.
+    pub fn new(name: impl AsRef<str>, data: impl AsRef<str>) -> Self {
+        Self::default().event(name).data(data)
+    }
+
     /// Sets the event's data, including an empty string or multiple lines.
     ///
     /// # Panics
@@ -206,6 +277,22 @@ impl Event {
     }
 }
 
+/// An unnamed event carrying the text as its data.
+impl From<String> for Event {
+    #[inline]
+    fn from(data: String) -> Self {
+        Self::default().data(data)
+    }
+}
+
+/// An unnamed event carrying the text as its data.
+impl From<&str> for Event {
+    #[inline]
+    fn from(data: &str) -> Self {
+        Self::default().data(data)
+    }
+}
+
 // The writer keeps CRLF normalization independent of serializer write boundaries.
 // The initial prefix is unconditional so empty data still dispatches an event.
 struct DataWriter {
@@ -259,9 +346,10 @@ impl Write for DataWriter {
 
 /// Configures SSE comments emitted after a period of inactivity.
 ///
-/// Defaults to an empty comment and a 15-second interval. Enable this policy
-/// explicitly through [`SseResponse::keep_alive`]. Time is measured at body production,
-/// not as acknowledgement of network delivery.
+/// Defaults to an empty comment and a 15-second interval, which every
+/// [`EventStream`] uses unless configured with [`EventStream::keep_alive`] or
+/// turned off. Time is measured at body production, not as acknowledgement
+/// of network delivery.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct KeepAlive {
@@ -320,6 +408,8 @@ enum Source<S> {
 struct SseBody<S> {
     source: Source<S>,
     keep_alive: Option<Heartbeat>,
+    /// A final event sent once the source is exhausted.
+    end: Option<Event>,
 }
 
 impl<S, E> SseBody<S>
@@ -362,7 +452,10 @@ where
             }
             Poll::Ready((_, Ok(None))) => {
                 self.finish();
-                Poll::Ready(Ok(None))
+                match self.end.take() {
+                    Some(end) => Poll::Ready(Ok(Some(Frame::data(end.into_bytes())))),
+                    None => Poll::Ready(Ok(None)),
+                }
             }
             Poll::Ready((_, Err(error))) => {
                 self.finish();

@@ -63,7 +63,8 @@ pub use metadata::MetadataError;
 pub(crate) use metadata::{RequestMetadata, apply_forwarded};
 pub use request::{ConnectionInfo, Peer, RequestExt};
 pub use response::{
-    Created, Disposition, File, Html, IntoResponse, NoContent, RangePolicy, Redirect, ResponseExt, Text, WithParts,
+    ClientGone, Created, Disposition, Download, Event, EventStream, File, Html, IntoResponse, JsonStream, NoContent,
+    RangePolicy, Redirect, ResponseExt, Sender, Streamed, Text, WithParts,
 };
 /// A non-canonical reason phrase, set as a response extension.
 ///

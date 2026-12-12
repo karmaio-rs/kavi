@@ -538,7 +538,7 @@ fn content_type_for_path(path: &Path) -> Mime {
     mime_guess::from_path(path).first_or_octet_stream()
 }
 
-fn mime_header(mime: &Mime) -> Option<HeaderValue> {
+pub(super) fn mime_header(mime: &Mime) -> Option<HeaderValue> {
     let mut value = mime.to_string();
     if needs_charset(mime) && mime.get_param(mime::CHARSET).is_none() {
         value.push_str("; charset=utf-8");
@@ -868,7 +868,7 @@ fn range_not_satisfiable(
     response
 }
 
-fn content_disposition(
+pub(super) fn content_disposition(
     disposition: Option<Disposition>,
     filename: Option<&str>,
     scriptable: bool,
@@ -896,7 +896,7 @@ fn content_disposition(
     HeaderValue::from_str(&value).ok()
 }
 
-fn sanitize_filename(filename: &str) -> Option<String> {
+pub(super) fn sanitize_filename(filename: &str) -> Option<String> {
     let filename = filename.trim();
     if filename.is_empty() {
         return None;

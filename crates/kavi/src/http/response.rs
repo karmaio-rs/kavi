@@ -13,17 +13,23 @@
 //! [`File`] streams a file with validators, conditional requests, and
 //! byte ranges once the request is known. [`Redirect`] goes to a location, a
 //! route, or back to the previous page.
-//! [`SseResponse`] produces server-sent events with optional inactivity keepalives.
+//! [`Streamed`], [`JsonStream`], and [`EventStream`] send their bodies as they
+//! are produced, from a stream or from an async closure's [`Sender`], and
+//! [`Download`] offers generated content as a file.
 
+mod channel;
 pub mod file;
 mod parts;
 mod redirect;
 pub mod sse;
+mod streamed;
 
+pub use channel::{ClientGone, Sender};
 pub use file::{Disposition, File, RangePolicy};
 pub use parts::{ResponseExt, WithParts};
 pub use redirect::Redirect;
-pub use sse::SseResponse;
+pub use sse::{Event, EventStream, KeepAlive};
+pub use streamed::{Download, JsonStream, Streamed};
 
 pub use super::extract::{Bytes, Json, Text};
 

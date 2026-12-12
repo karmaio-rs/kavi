@@ -243,7 +243,9 @@ impl Controller for RedirectTo {
             .map_err(|reason| Error::internal(InvalidDestination(reason.clone())))?;
         let context = context::current()?;
         let params = context.route().map(|route| route.params()).unwrap_or_default();
-        Ok(Redirect::with_status(self.status, destination.fill(params))?.into_response())
+        Redirect::to(destination.fill(params))
+            .status(self.status)
+            .into_outcome()
     }
 }
 

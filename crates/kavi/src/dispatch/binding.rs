@@ -6,7 +6,7 @@ use std::{
 
 use super::{Controller, DispatchFuture, ErasedController, ErasedMiddleware, Middleware, Next};
 use crate::{
-    http::Request,
+    http::{Request, response::complete},
     routing::MissingService,
     services::{Dependencies, Requirement, Services},
 };
@@ -113,23 +113,31 @@ struct Bound<T> {
     keys: Box<[usize]>,
 }
 
+// Each call completes a returned response that waits for the request, such
+// as a file, while the request is still in hand.
 impl<T: Controller> ErasedController for Bound<T> {
     #[inline]
     fn call<'r>(&'r self, request: &'r mut Request) -> DispatchFuture<'r> {
-        Box::pin(
-            self.handler
-                .handle(request, Dependencies::new(&self.services, &self.keys)),
-        )
+        Box::pin(async move {
+            let outcome = self
+                .handler
+                .handle(request, Dependencies::new(&self.services, &self.keys))
+                .await;
+            complete(outcome, request).await
+        })
     }
 }
 
 impl<T: Middleware> ErasedMiddleware for Bound<T> {
     #[inline]
     fn call<'r>(&'r self, request: &'r mut Request, next: Next<'r>) -> DispatchFuture<'r> {
-        Box::pin(
-            self.handler
-                .handle(request, next, Dependencies::new(&self.services, &self.keys)),
-        )
+        Box::pin(async move {
+            let outcome = self
+                .handler
+                .handle(request, next, Dependencies::new(&self.services, &self.keys))
+                .await;
+            complete(outcome, request).await
+        })
     }
 }
 

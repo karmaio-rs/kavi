@@ -43,6 +43,7 @@ const COMPONENT: &AsciiSet = &CONTROLS
     .add(b'}');
 
 /// Parameters to add to a query string, already encoded.
+#[derive(Clone, Debug)]
 pub(crate) struct Addition {
     /// The top-level names the addition replaces.
     names: Vec<String>,

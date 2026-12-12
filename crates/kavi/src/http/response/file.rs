@@ -1,22 +1,22 @@
 //! File responses with validators, conditional requests, and byte ranges.
 //!
-//! [`FileResponse`] opens a file in a handler, then converts it into a response
-//! with a guessed media type, `Content-Length`, `Last-Modified`, and an optional
-//! strong metadata `ETag`. Call [`FileResponse::for_request`] (or use
-//! [`FileResponse::open_for`], [`FileResponse::download_for`], or
-//! [`FileResponse::from_file_for`]) before returning it to honor conditional
-//! request headers and a single byte range. Without request context the full
-//! representation is served and `Accept-Ranges` is not advertised.
+//! [`File`] describes a file on disk; nothing is opened when it is built.
+//! When a controller or middleware returns it, the application opens the file
+//! with the request in hand, so the response carries a guessed media type,
+//! `Content-Length`, `Last-Modified`, and a strong metadata `ETag`, and it
+//! honors conditional request headers and a single byte range.
 //!
 //! ```no_run
-//! use kavi::http::{Request, response::FileResponse};
+//! use kavi::http::File;
 //!
-//! async fn report(request: &Request) -> Result<FileResponse, kavi::Error> {
-//!     Ok(FileResponse::open("storage/report.pdf")
-//!         .await?
-//!         .for_request(request))
+//! async fn report() -> File {
+//!     File::download("storage/reports/q3.pdf").name("Q3 Report.pdf")
 //! }
 //! ```
+//!
+//! A relative path resolves against the application's base path
+//! (`APP_BASE_PATH`), not the process's working directory. A missing path or
+//! a directory responds with `404`, and an unreadable file with `403`.
 //!
 //! Preconditions follow RFC 9110 §13.2.2: `If-Match`, `If-Unmodified-Since`,
 //! `If-None-Match`, and `If-Modified-Since`. Ranges follow RFC 9110 §14 and are
@@ -25,14 +25,14 @@
 //! `200` response. On an empty representation, an int-range yields `416` while
 //! a non-zero suffix range is ignored and served as `200`.
 //!
-//! The file must be opened before conversion because [`IntoResponse`] is
-//! synchronous and cannot query metadata. This type performs no path
-//! sanitization, routing, or authorization; those remain application policy.
+//! This type performs no path sanitization, routing, or authorization. Never
+//! build a path from untrusted input such as a raw file name from the request.
 
 use std::{
     io,
     num::NonZeroUsize,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -44,7 +44,7 @@ use http::{
         RANGE,
     },
 };
-use karmaio::fs::{File, Metadata};
+use karmaio::fs::Metadata;
 use mime::Mime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use vakya::body::FileBody;
@@ -54,7 +54,7 @@ use crate::{
     http::{Body, Request, Response, response::IntoResponse},
 };
 
-use super::StatusFixed;
+use super::{Pending, StatusFixed};
 
 /// The default maximum bytes read per frame.
 const DEFAULT_CHUNK: usize = 64 * 1024;
@@ -108,20 +108,30 @@ enum EtagMode {
     None,
     /// Use a caller-supplied, validated entity tag.
     Explicit(HeaderValue),
+    /// A caller-supplied tag that isn't a valid entity tag.
+    Invalid,
+}
+
+/// Where the file comes from.
+#[derive(Debug)]
+enum Source {
+    /// A path, opened when the response is completed.
+    Path(PathBuf),
+    /// An open handle, and the name its media type is guessed from.
+    Handle(Option<std::fs::File>, PathBuf),
 }
 
 /// A response that streams a file from disk.
 ///
-/// Construct it with [`Self::open`], [`Self::download`], or [`Self::from_file`],
-/// then call [`Self::for_request`] (or use a `*_for` constructor) so conditional
-/// headers and a single `Range` are honored. Without request context the full
-/// file is served with representation headers and no `Accept-Ranges`.
+/// Build it with [`Self::new`] to display the file, [`Self::download`] to
+/// prompt a download, or [`Self::from_file`] for a file that is already open.
+/// Building one does no I/O: the application opens the file when the
+/// controller or middleware returning it finishes, with the request in hand.
 #[derive(Debug)]
-pub struct FileResponse {
-    file: File,
-    len: u64,
-    modified: Option<SystemTime>,
-    content_type: Mime,
+#[must_use]
+pub struct File {
+    source: Source,
+    content_type: Option<Mime>,
     content_encoding: Option<HeaderValue>,
     disposition: Option<Disposition>,
     filename: Option<String>,
@@ -131,102 +141,45 @@ pub struct FileResponse {
     nosniff: bool,
     range_policy: RangePolicy,
     chunk_size: usize,
-    request: Option<RequestSnapshot>,
+    delete_after_send: bool,
 }
 
-impl FileResponse {
-    /// Opens a regular file and infers its media type from the path extension.
-    ///
-    /// # Errors
-    /// Returns a `404` for a missing path or a non-regular file. Returns a `403`
-    /// when the file cannot be read due to permissions, and an internal error for
-    /// other I/O failures.
-    pub async fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let file = File::open(path).await.map_err(map_io_error)?;
-        let metadata = file.metadata().await.map_err(map_io_error)?;
-        if !metadata.is_file() {
-            return Err(Error::not_found());
-        }
-        Ok(Self::from_metadata(file, metadata, content_type_for_path(path)))
+impl File {
+    /// Serves the file at `path` for the browser to display, with its media
+    /// type guessed from the extension.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self::from_source(Source::Path(path.into()))
     }
 
-    /// Opens a file as a download with an attachment disposition.
+    /// Serves the file at `path` as a download with an attachment disposition.
     ///
-    /// The filename is taken from the final path component. Use [`Self::filename`]
-    /// to override it. Call [`Self::download_for`] or [`Self::for_request`] to
-    /// honor conditional headers and byte ranges.
-    ///
-    /// # Errors
-    /// Returns the same failures as [`Self::open`].
-    pub async fn download(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let filename = path.file_name().map(|name| name.to_string_lossy());
-        let mut response = Self::open(path).await?;
-        response.disposition = Some(Disposition::Attachment);
-        if let Some(filename) = filename {
-            response.filename = sanitize_filename(&filename);
-        }
-        Ok(response)
+    /// The browser saves it under its name on disk unless [`Self::name`]
+    /// gives another.
+    pub fn download(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let filename = path
+            .file_name()
+            .and_then(|name| sanitize_filename(&name.to_string_lossy()));
+        let mut file = Self::new(path);
+        file.disposition = Some(Disposition::Attachment);
+        file.filename = filename;
+        file
     }
 
-    /// Uses an already-open file and infers its media type from `name`.
+    /// Serves an already-open file, guessing its media type from `name`.
     ///
-    /// This is useful for temporary files whose original path is no longer
-    /// available. `name` only supplies the media type; call [`Self::filename`] to
-    /// set a download name.
-    ///
-    /// # Errors
-    /// Returns a `404` when the handle is not a regular file. Metadata failures
-    /// map to `404`, `403`, or an internal error like [`Self::open`].
-    pub async fn from_file(file: File, name: impl AsRef<Path>) -> Result<Self, Error> {
-        let metadata = file.metadata().await.map_err(map_io_error)?;
-        if !metadata.is_file() {
-            return Err(Error::not_found());
-        }
-        Ok(Self::from_metadata(
-            file,
-            metadata,
-            content_type_for_path(name.as_ref()),
-        ))
+    /// This suits temporary files whose path is no longer meaningful. `name`
+    /// only supplies the media type; call [`Self::name`] to set a download
+    /// name. A handle with an operation still in flight can't be handed over,
+    /// and responds with a server error.
+    pub fn from_file(file: karmaio::fs::File, name: impl Into<PathBuf>) -> Self {
+        Self::from_source(Source::Handle(file.try_into_std().ok(), name.into()))
     }
 
-    /// Opens a file and captures the request's method and conditional headers.
-    ///
-    /// This is a convenience for `Self::open(path).await?.for_request(request)`.
-    ///
-    /// # Errors
-    /// Returns the same failures as [`Self::open`].
-    pub async fn open_for(request: &Request, path: impl AsRef<Path>) -> Result<Self, Error> {
-        Ok(Self::open(path).await?.for_request(request))
-    }
-
-    /// Opens a file as a download and captures the request context.
-    ///
-    /// This is a convenience for `Self::download(path).await?.for_request(request)`.
-    ///
-    /// # Errors
-    /// Returns the same failures as [`Self::download`].
-    pub async fn download_for(request: &Request, path: impl AsRef<Path>) -> Result<Self, Error> {
-        Ok(Self::download(path).await?.for_request(request))
-    }
-
-    /// Uses an already-open file and captures the request context.
-    ///
-    /// This is a convenience for `Self::from_file(file, name).await?.for_request(request)`.
-    ///
-    /// # Errors
-    /// Returns the same failures as [`Self::from_file`].
-    pub async fn from_file_for(request: &Request, file: File, name: impl AsRef<Path>) -> Result<Self, Error> {
-        Ok(Self::from_file(file, name).await?.for_request(request))
-    }
-
-    fn from_metadata(file: File, metadata: Metadata, content_type: Mime) -> Self {
+    fn from_source(source: Source) -> Self {
         Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            file,
-            content_type,
+            source,
+            content_type: None,
             content_encoding: None,
             disposition: None,
             filename: None,
@@ -236,26 +189,17 @@ impl FileResponse {
             nosniff: true,
             range_policy: RangePolicy::Single,
             chunk_size: DEFAULT_CHUNK,
-            request: None,
+            delete_after_send: false,
         }
     }
 
-    /// Captures the method and conditional headers needed by this response.
-    ///
-    /// Call this before returning the response from a handler. Without it the
-    /// full representation is served, conditional headers are not evaluated, and
-    /// `Accept-Ranges` is not advertised.
-    pub fn for_request(mut self, request: &Request) -> Self {
-        self.request = Some(RequestSnapshot::from_request(request));
-        self
-    }
-
-    /// Overrides the media type used for `Content-Type`.
+    /// Overrides the media type used for `Content-Type`, such as for a file
+    /// stored without an extension.
     ///
     /// Scriptable types such as HTML, XML, and SVG default to an attachment
     /// disposition unless [`Self::inline`] is called explicitly.
     pub fn content_type(mut self, content_type: Mime) -> Self {
-        self.content_type = content_type;
+        self.content_type = Some(content_type);
         self
     }
 
@@ -269,13 +213,13 @@ impl FileResponse {
         self
     }
 
-    /// Sets the filename advertised in `Content-Disposition`.
+    /// Sets the file name advertised in `Content-Disposition`.
     ///
     /// Path separators, control characters, quotes, and backslashes are replaced
     /// with underscores. Non-ASCII names also emit an RFC 5987 `filename*`
-    /// parameter.
-    pub fn filename(mut self, filename: impl AsRef<str>) -> Self {
-        self.filename = sanitize_filename(filename.as_ref());
+    /// parameter beside an ASCII fallback.
+    pub fn name(mut self, name: impl AsRef<str>) -> Self {
+        self.filename = sanitize_filename(name.as_ref());
         self
     }
 
@@ -317,21 +261,15 @@ impl FileResponse {
     /// Uses an explicit entity tag instead of the metadata-derived one.
     ///
     /// The value must be a complete entity tag, including quotes, for example
-    /// `"\"v1\""`. Use [`Self::no_etag`] to omit the header entirely.
-    ///
-    /// # Errors
-    /// Returns an internal error when the value is not a valid entity tag.
-    pub fn etag(mut self, etag: impl AsRef<str>) -> Result<Self, Error> {
+    /// `"\"v1\""`. An invalid tag responds with a server error. Use
+    /// [`Self::no_etag`] to omit the header entirely.
+    pub fn etag(mut self, etag: impl AsRef<str>) -> Self {
         let etag = etag.as_ref().trim();
-        if parse_etag(etag).is_none() {
-            return Err(Error::internal(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid entity tag",
-            )));
-        }
-        let value = HeaderValue::from_str(etag).map_err(Error::internal)?;
-        self.etag = EtagMode::Explicit(value);
-        Ok(self)
+        self.etag = match parse_etag(etag).and(HeaderValue::from_str(etag).ok()) {
+            Some(value) => EtagMode::Explicit(value),
+            None => EtagMode::Invalid,
+        };
+        self
     }
 
     /// Omits the `ETag` header.
@@ -360,11 +298,59 @@ impl FileResponse {
         self
     }
 
-    fn respond(self) -> Response {
+    /// Deletes the file once its response has been sent or dropped, for a
+    /// file generated only for this response.
+    ///
+    /// Applies to files built from a path. The removal is best effort and
+    /// ignores failures.
+    pub fn delete_after_send(mut self) -> Self {
+        self.delete_after_send = true;
+        self
+    }
+
+    /// Opens the file and builds its response for `request`.
+    pub(crate) async fn complete(mut self, request: &Request) -> Result<Response, Error> {
+        let (file, metadata, guessed, delete) = match self.source {
+            Source::Path(ref path) => {
+                let path = resolve(path);
+                let file = karmaio::fs::File::open(&path).await.map_err(map_io_error)?;
+                let metadata = file.metadata().await.map_err(map_io_error)?;
+                let delete = self.delete_after_send.then(|| DeleteOnDrop(path.clone()));
+                (file, metadata, content_type_for_path(&path), delete)
+            }
+            Source::Handle(ref mut handle, ref name) => {
+                let handle = handle.take().ok_or_else(|| Error::internal(BusyHandle))?;
+                let file = karmaio::fs::File::from_std(handle).map_err(Error::internal)?;
+                let metadata = file.metadata().await.map_err(map_io_error)?;
+                (file, metadata, content_type_for_path(name), None)
+            }
+        };
+        if !metadata.is_file() {
+            return Err(Error::not_found());
+        }
+        if matches!(self.etag, EtagMode::Invalid) {
+            return Err(Error::internal(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid entity tag",
+            )));
+        }
+        let mut response = self.respond(file, &metadata, guessed, &RequestSnapshot::from_request(request));
+        if let Some(delete) = delete {
+            response.body_mut().retain(Box::new(delete));
+        }
+        Ok(response)
+    }
+
+    fn respond(
+        self,
+        file: karmaio::fs::File,
+        metadata: &Metadata,
+        guessed: Mime,
+        request: &RequestSnapshot,
+    ) -> Response {
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
         let Self {
-            file,
-            len,
-            modified,
             content_type,
             content_encoding,
             disposition,
@@ -375,12 +361,13 @@ impl FileResponse {
             nosniff,
             range_policy,
             chunk_size,
-            request,
+            ..
         } = self;
+        let content_type = content_type.unwrap_or(guessed);
 
         let etag = match etag {
             EtagMode::Auto => modified.and_then(|modified| make_etag(len, modified)),
-            EtagMode::None => None,
+            EtagMode::None | EtagMode::Invalid => None,
             EtagMode::Explicit(value) => Some(value),
         };
         let last_modified = if last_modified {
@@ -389,9 +376,7 @@ impl FileResponse {
             None
         };
 
-        if let Some(request) = &request
-            && let Some(status) = evaluate_preconditions(request, etag.as_ref(), modified)
-        {
+        if let Some(status) = evaluate_preconditions(request, etag.as_ref(), modified) {
             return conditional_response(status, etag, last_modified, cache_control);
         }
 
@@ -400,8 +385,7 @@ impl FileResponse {
         let mut body_len = len;
         let mut content_range = None;
 
-        if let Some(request) = &request
-            && request.method == Method::GET
+        if request.method == Method::GET
             && range_policy == RangePolicy::Single
             && if_range_matches(request, etag.as_ref(), modified)
             && let Some(range) = &request.range
@@ -423,7 +407,7 @@ impl FileResponse {
         let scriptable = is_scriptable(&content_type);
         let content_type = mime_header(&content_type);
 
-        let body = if request.as_ref().is_some_and(|request| request.method == Method::HEAD) {
+        let body = if request.method == Method::HEAD {
             Body::empty()
         } else {
             match FileBody::from_range(file, start, body_len).map(|body| body.with_chunk_size(chunk_size)) {
@@ -454,7 +438,7 @@ impl FileResponse {
         {
             headers.insert(CONTENT_RANGE, value);
         }
-        if range_policy == RangePolicy::Single && request.is_some() {
+        if range_policy == RangePolicy::Single {
             headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         }
         if let Some(cache_control) = cache_control {
@@ -471,12 +455,49 @@ impl FileResponse {
     }
 }
 
-impl IntoResponse for FileResponse {
-    #[inline]
+impl IntoResponse for File {
+    /// Returns a placeholder that the application completes with the request.
+    ///
+    /// The placeholder's status is fixed, so a surrounding status tuple can't
+    /// relabel the status computed from the request. Headers and cookies
+    /// added to the placeholder carry over to the completed response.
     fn into_response(self) -> Response {
-        self.respond()
+        let mut response = Response::new(Body::empty());
+        response
+            .extensions_mut()
+            .insert(Pending::File(Arc::new(Mutex::new(Some(self)))));
+        response.extensions_mut().insert(StatusFixed);
+        response
     }
 }
+
+/// Takes the file out of a pending response's shared slot.
+pub(super) fn take(slot: &Mutex<Option<File>>) -> Option<File> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Resolves a relative path against the application's base path.
+fn resolve(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_owned();
+    }
+    crate::paths::base(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Removes a file when the response body that owns it is dropped.
+struct DeleteOnDrop(PathBuf);
+
+impl Drop for DeleteOnDrop {
+    fn drop(&mut self) {
+        // Unlinking is a short metadata operation; failures are ignored.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A file handle that still had an operation in flight when it was handed over.
+#[derive(Debug, thiserror::Error)]
+#[error("the file handle has an operation in flight and can't be served")]
+struct BusyHandle;
 
 /// A captured request relevant to file semantics.
 #[derive(Clone, Debug)]

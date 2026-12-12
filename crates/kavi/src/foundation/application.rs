@@ -17,6 +17,7 @@ use crate::{
         StatusCode,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
+        response::complete,
     },
     routing::{RecognitionError, Recognized, RoutingTable},
     services::Services,
@@ -196,7 +197,16 @@ impl Application {
             Err(error) => Terminal::Error(Box::new(Error::from(error))),
         };
         let next = Next::new(&self.middleware, &self.chain, terminal, errors);
-        match catch_panic(next.run(request)).await {
+        // A response still waiting for the request, such as a file returned
+        // outside a controller or middleware, is completed here.
+        let run = async {
+            let response = next.run(request).await;
+            match complete(Ok(response), request).await {
+                Ok(response) => response,
+                Err(error) => errors.respond(error, request),
+            }
+        };
+        match catch_panic(run).await {
             Ok(response) => response,
             Err(payload) => {
                 let error = Error::internal(PanicError::from_payload(&*payload));

@@ -87,6 +87,8 @@ pub struct Body {
     // The context of the request that produced this response body. It is
     // installed around each frame read and released when the body ends.
     context: Option<Rc<Context>>,
+    // Values dropped with the body, such as a file to delete once sent.
+    retained: Vec<Box<dyn Any>>,
 }
 
 enum BodyKind {
@@ -106,6 +108,7 @@ impl Body {
             done: false,
             dispatch_scopes: Vec::new(),
             context: None,
+            retained: Vec::new(),
         }
     }
 
@@ -243,6 +246,11 @@ impl Body {
     /// A complete body, one that is empty or a single buffered segment, runs no
     /// application code while it is read, so it is left unchanged and the
     /// context is not retained.
+    /// Keeps a value alive until the body is dropped.
+    pub(crate) fn retain(&mut self, value: Box<dyn Any>) {
+        self.retained.push(value);
+    }
+
     pub(crate) fn bind_context(&mut self, context: &Rc<Context>) {
         if !self.done && !matches!(self.inner, BodyKind::Empty | BodyKind::Full(_)) {
             self.context = Some(Rc::clone(context));

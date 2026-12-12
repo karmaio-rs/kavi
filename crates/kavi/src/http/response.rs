@@ -10,16 +10,19 @@
 //! [`Json::try_into_response`] exposing serialization failures. [`Created`]
 //! responds with `201` and JSON. [`ResponseExt`] adjusts the status, headers,
 //! and cookies of any response.
-//! [`FileResponse`] streams a file with validators, conditional requests, and
-//! byte ranges. [`Redirect`] validates its location during construction.
+//! [`File`] streams a file with validators, conditional requests, and
+//! byte ranges once the request is known. [`Redirect`] goes to a location, a
+//! route, or back to the previous page.
 //! [`SseResponse`] produces server-sent events with optional inactivity keepalives.
 
 pub mod file;
 mod parts;
+mod redirect;
 pub mod sse;
 
-pub use file::{Disposition, FileResponse, RangePolicy};
+pub use file::{Disposition, File, RangePolicy};
 pub use parts::{ResponseExt, WithParts};
+pub use redirect::Redirect;
 pub use sse::SseResponse;
 
 pub use super::extract::{Bytes, Json, Text};
@@ -28,7 +31,7 @@ use std::{borrow::Cow, convert::Infallible};
 
 use http::{
     HeaderValue, StatusCode,
-    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION},
+    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE},
 };
 
 use crate::{
@@ -56,8 +59,8 @@ const BINARY: &str = "application/octet-stream";
 /// their own rendering unless they override [`Self::into_outcome`].
 ///
 /// A `(StatusCode, T)` overrides the converted response's status, except when
-/// JSON serialization failed or the value is a [`FileResponse`]. A serialization
-/// failure retains its 500 status, and a file response retains the status it
+/// JSON serialization failed or the value is a [`File`]. A serialization
+/// failure retains its 500 status, and a file retains the status it
 /// computed from the request. Both keep their status through nested status tuples.
 /// Overriding to a status that forbids content clears the body and framing
 /// headers so the result stays valid on the wire.
@@ -156,13 +159,70 @@ impl IntoResponse for Infallible {
     }
 }
 
+/// A response still waiting for the request, completed where a controller or
+/// middleware returns it, or by the application as a fallback.
+///
+/// [`http::Extensions`] requires `Clone + Send + Sync`, which these meet; the
+/// file sits behind a shared slot and is taken once.
+#[derive(Clone)]
+pub(crate) enum Pending {
+    File(std::sync::Arc<std::sync::Mutex<Option<File>>>),
+    Back(redirect::Back),
+}
+
+/// Completes a response that is waiting for the request, such as a [`File`]
+/// or [`Redirect::back`].
+///
+/// Headers and extensions added to the placeholder, such as by
+/// [`ResponseExt`], carry over to the completed response, replacing values of
+/// the same names. Other responses pass through unchanged.
+///
+/// # Errors
+/// Returns the failure of the outcome, or of completing it, such as a missing file.
+pub(crate) async fn complete(
+    outcome: Result<Response, Error>,
+    request: &crate::http::Request,
+) -> Result<Response, Error> {
+    let mut response = outcome?;
+    let Some(pending) = response.extensions_mut().remove::<Pending>() else {
+        return Ok(response);
+    };
+    let completed = match pending {
+        Pending::File(slot) => {
+            let file = file::take(&slot).ok_or_else(|| Error::internal(Completed))?;
+            file.complete(request).await?
+        }
+        Pending::Back(back) => back.complete(request)?,
+    };
+    Ok(merge(response, completed))
+}
+
+/// Carries a placeholder's headers and extensions over to its completed response.
+fn merge(placeholder: Response, mut completed: Response) -> Response {
+    let (parts, _) = placeholder.into_parts();
+    let headers = completed.headers_mut();
+    for name in parts.headers.keys() {
+        headers.remove(name);
+    }
+    for (name, value) in &parts.headers {
+        headers.append(name.clone(), value.clone());
+    }
+    completed.extensions_mut().extend(parts.extensions);
+    completed
+}
+
+/// A pending file response that was already completed once.
+#[derive(Debug, thiserror::Error)]
+#[error("the pending file response was already completed")]
+struct Completed;
+
 /// Keeps a failed conversion from being relabeled by a surrounding status tuple.
 #[derive(Clone, Copy, Debug)]
 struct ConversionFailure;
 
 /// Keeps a computed status from being relabeled by a surrounding status tuple.
 ///
-/// [`FileResponse`] always inserts this marker, so its request-derived status
+/// [`File`] always inserts this marker, so its request-derived status
 /// stays authoritative even when wrapped in `(StatusCode, T)`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StatusFixed;
@@ -214,84 +274,6 @@ impl<T: serde::Serialize> Json<T> {
 /// A response with no content.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoContent;
-
-/// A redirect to another location.
-///
-/// The location is validated as a header value when the redirect is built, so
-/// construction reports an invalid location as [`Error`].
-#[derive(Clone, Debug)]
-pub struct Redirect {
-    location: HeaderValue,
-    status: StatusCode,
-}
-
-impl Redirect {
-    /// Builds a `302 Found` redirect.
-    ///
-    /// # Errors
-    /// Returns an internal framework error if the location is not a valid
-    /// header value.
-    #[inline]
-    pub fn to(location: impl AsRef<str>) -> Result<Self, Error> {
-        Self::with_status(StatusCode::FOUND, location)
-    }
-
-    /// Builds a `303 See Other` redirect.
-    ///
-    /// # Errors
-    /// Returns an internal framework error if the location is not a valid
-    /// header value.
-    #[inline]
-    pub fn see_other(location: impl AsRef<str>) -> Result<Self, Error> {
-        Self::with_status(StatusCode::SEE_OTHER, location)
-    }
-
-    /// Builds a `307 Temporary Redirect` redirect, which preserves the method.
-    ///
-    /// # Errors
-    /// Returns an internal framework error if the location is not a valid
-    /// header value.
-    #[inline]
-    pub fn temporary(location: impl AsRef<str>) -> Result<Self, Error> {
-        Self::with_status(StatusCode::TEMPORARY_REDIRECT, location)
-    }
-
-    /// Builds a `308 Permanent Redirect` redirect, which preserves the method.
-    ///
-    /// For `301 Moved Permanently`, use [`Self::with_status`] with
-    /// [`StatusCode::MOVED_PERMANENTLY`].
-    ///
-    /// # Errors
-    /// Returns an internal framework error if the location is not a valid
-    /// header value.
-    #[inline]
-    pub fn permanent(location: impl AsRef<str>) -> Result<Self, Error> {
-        Self::with_status(StatusCode::PERMANENT_REDIRECT, location)
-    }
-
-    /// Builds a redirect with an explicit status.
-    ///
-    /// # Errors
-    /// Returns an internal framework error if the location is not a valid
-    /// header value.
-    #[inline]
-    pub fn with_status(status: StatusCode, location: impl AsRef<str>) -> Result<Self, Error> {
-        let location = HeaderValue::from_str(location.as_ref()).map_err(Error::internal)?;
-        Ok(Self { location, status })
-    }
-
-    /// Returns the validated `Location` header value.
-    #[inline]
-    pub fn location(&self) -> &HeaderValue {
-        &self.location
-    }
-
-    /// Returns the redirect status.
-    #[inline]
-    pub fn status_code(&self) -> StatusCode {
-        self.status
-    }
-}
 
 fn with_content_type(body: Body, content_type: &'static str) -> Response {
     build(body, StatusCode::OK, Some(content_type))
@@ -408,15 +390,6 @@ impl IntoResponse for NoContent {
     #[inline]
     fn into_response(self) -> Response {
         build(Body::empty(), StatusCode::NO_CONTENT, Some(HTML))
-    }
-}
-
-impl IntoResponse for Redirect {
-    #[inline]
-    fn into_response(self) -> Response {
-        let mut response = build(Body::empty(), self.status, Some(HTML));
-        response.headers_mut().insert(LOCATION, self.location);
-        response
     }
 }
 

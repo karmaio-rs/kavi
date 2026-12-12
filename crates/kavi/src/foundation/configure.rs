@@ -1,4 +1,9 @@
-use std::{error::Error as StdError, panic::Location, sync::Arc};
+use std::{
+    error::Error as StdError,
+    panic::Location,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use http::StatusCode;
 
@@ -58,6 +63,10 @@ pub struct Configuration {
     hooks: Hooks,
     errors: Errors,
     environment: Option<Environment>,
+    /// Variables set on top of whichever environment is used.
+    overrides: Vec<(String, String)>,
+    /// The base directory of a test run, set by [`Self::for_testing`].
+    testing: Option<PathBuf>,
 }
 
 /// Declares config sections, once per process.
@@ -89,6 +98,8 @@ impl Configuration {
             hooks: Hooks::default(),
             errors: Errors::default(),
             environment: None,
+            overrides: Vec::new(),
+            testing: None,
         }
     }
 
@@ -220,9 +231,82 @@ impl Configuration {
         self
     }
 
-    /// Returns the environment given with [`Self::environment`], if any.
-    pub(super) fn environment_ref(&self) -> Option<&Environment> {
-        self.environment.as_ref()
+    /// Sets one variable on top of the environment, for tests and one-off runs.
+    ///
+    /// It applies whichever environment is used: the process environment and
+    /// `.env`, an explicit [`Self::environment`], or [`Self::for_testing`]'s.
+    /// Later calls for the same variable win.
+    ///
+    /// ```rust
+    /// let configuration = kavi::Application::configure().with_env("SESSION_LIFETIME", "5");
+    /// ```
+    pub fn with_env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.overrides.push((name.into(), value.into()));
+        self
+    }
+
+    /// Sets several variables on top of the environment, as [`Self::with_env`] does.
+    pub fn with_envs<K: Into<String>, V: Into<String>>(mut self, variables: impl IntoIterator<Item = (K, V)>) -> Self {
+        self.overrides
+            .extend(variables.into_iter().map(|(name, value)| (name.into(), value.into())));
+        self
+    }
+
+    /// Configures the application for a test run rooted at `base_path`.
+    ///
+    /// The environment becomes the process environment over `.env.testing` in
+    /// `base_path`, or over `.env` when there is no `.env.testing`. `APP_ENV`
+    /// is `testing` and `APP_BASE_PATH` is `base_path`, whatever the files say.
+    /// Variables from [`Self::with_env`] still apply on top. Pass the crate's
+    /// directory, as `src/testing.rs` does:
+    ///
+    /// ```rust
+    /// let configuration = kavi::Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"));
+    /// ```
+    pub fn for_testing(mut self, base_path: impl Into<PathBuf>) -> Self {
+        self.testing = Some(base_path.into());
+        self
+    }
+
+    /// Resolves the environment once: the explicit one or the loaded one, then overrides.
+    pub(super) fn resolve_environment(&mut self) -> Result<&Environment, Error> {
+        let mut environment = match self.environment.take() {
+            Some(environment) => environment,
+            None => match &self.testing {
+                Some(base) => testing_environment(base)?,
+                None => process_environment()?,
+            },
+        };
+        for (name, value) in self.overrides.drain(..) {
+            environment = environment.set(name, value);
+        }
+        Ok(self.environment.insert(environment))
+    }
+
+    /// Prepares the application and builds it on the current worker, for tests.
+    ///
+    /// Call it inside a Karmaio runtime. The application runs no hosts; send
+    /// it requests with [`super::Application::handle`]. The process's shared
+    /// services are not shut down when it drops.
+    ///
+    /// # Panics
+    /// Panics with the startup failure, as a test should.
+    pub async fn create(self) -> super::Application {
+        match self.try_create().await {
+            Ok(application) => application,
+            Err(error) => panic!("the application can't start: {error}"),
+        }
+    }
+
+    /// Prepares the application and builds it on the current worker, or returns why it can't start.
+    ///
+    /// Use it in tests that check a startup failure, such as an invalid
+    /// variable or a missing service.
+    ///
+    /// # Errors
+    /// Returns the first failure from [`Self::prepare`] or [`Blueprint::build`].
+    pub async fn try_create(self) -> Result<super::Application, Error> {
+        self.prepare().await?.build().await
     }
 
     /// Replaces the binding for `T` with a value `make` builds on each worker.
@@ -264,11 +348,9 @@ impl Configuration {
     /// Returns every config problem together, every service problem together,
     /// or the first shared service that fails to build. Shared services built
     /// before a failure are shut down first.
-    pub async fn prepare(self) -> Result<Blueprint, Error> {
-        let environment = match self.environment {
-            Some(environment) => environment,
-            None => process_environment()?,
-        };
+    pub async fn prepare(mut self) -> Result<Blueprint, Error> {
+        self.resolve_environment()?;
+        let environment = self.environment.take().expect("resolved above");
         let mut sections = Sections::new();
         sections.add::<AppConfig>();
         for provider in &self.providers {
@@ -323,11 +405,21 @@ impl Configuration {
 ///
 /// The base directory comes from `APP_BASE_PATH` in the process environment,
 /// because `.env` can't name the directory it is read from.
-pub(super) fn process_environment() -> Result<Environment, Error> {
+fn process_environment() -> Result<Environment, Error> {
     let process = Environment::process();
     let base = process
         .get("APP_BASE_PATH")
         .filter(|path| !path.trim().is_empty())
-        .map_or_else(default_base_path, std::path::PathBuf::from);
+        .map_or_else(default_base_path, PathBuf::from);
     Ok(process.dotenv(base.join(".env"))?)
+}
+
+/// Reads a test run's environment: the process over `.env.testing`, or `.env` without one.
+fn testing_environment(base: &Path) -> Result<Environment, Error> {
+    let testing = base.join(".env.testing");
+    let file = if testing.is_file() { testing } else { base.join(".env") };
+    let environment = Environment::process()
+        .set("APP_ENV", "testing")
+        .set("APP_BASE_PATH", base.to_string_lossy());
+    Ok(environment.dotenv(file)?)
 }

@@ -31,7 +31,6 @@ use crate::{Error, config::AppConfig};
 
 use super::{
     Blueprint, Configuration,
-    configure::process_environment,
     host::{HostProcess, Phase, Stop, Worker},
 };
 
@@ -79,16 +78,10 @@ impl Configuration {
     /// Runs with explicit command-line arguments, excluding the program name.
     #[must_use = "return the exit code from `main`"]
     pub fn run_with(mut self, arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-        if self.environment_ref().is_none() {
-            match process_environment() {
-                Ok(environment) => self = self.environment(environment),
-                Err(error) => return fail(&error),
-            }
-        }
-        let level = self
-            .environment_ref()
-            .and_then(|environment| environment.get("LOG_LEVEL"))
-            .map_or_else(|| "info".to_owned(), str::to_owned);
+        let level = match self.resolve_environment() {
+            Ok(environment) => environment.get("LOG_LEVEL").unwrap_or("info").to_owned(),
+            Err(error) => return fail(&error),
+        };
         install_logging(&level);
 
         match parse(arguments) {

@@ -1,84 +1,225 @@
-use std::panic::Location;
+use std::{any::TypeId, panic::Location};
 
-use super::Pattern;
+use super::{Domain, ParamFields, Pattern};
 use crate::{
-    dispatch::{ControllerFactory, IntoMiddleware, MiddlewareFactory},
-    http::Method,
+    dispatch::{Controller, ControllerFactory, IntoMiddleware, Middleware, MiddlewareFactory},
+    http::{Method, StatusCode},
 };
 
-pub(super) enum DeclarationPattern {
-    Text(String),
-    Typed(Pattern),
-}
-
-/// A route configuration handle borrowing its router's declaration.
+/// A registered route, for chaining route-specific settings.
 ///
-/// One controller serves every explicitly registered method. Middleware applies
-/// to the whole declaration, including implicit HEAD for GET. Neither the
-/// controller nor middleware is cloned or required to be `Send` or `Sync`.
-/// Configuration methods mutate the registered declaration and support chaining.
-/// Dropping the handle leaves its declaration registered in the router.
+/// The [`super::Router`] methods that register a route return it. Settings
+/// apply to the whole registration, including the implicit HEAD of a GET
+/// route. Dropping the handle leaves the route registered.
 pub struct Route<'a> {
     pub(super) declaration: &'a mut RouteDeclaration,
 }
 
 pub(super) struct RouteDeclaration {
-    pub(super) pattern: DeclarationPattern,
-    pub(super) constraints: Vec<(String, String)>,
+    /// The declared path, relative to the enclosing groups' prefix.
+    pub(super) path: String,
     pub(super) methods: Vec<Method>,
     pub(super) controller: ControllerFactory,
-    pub(super) middleware: Vec<MiddlewareFactory>,
-    pub(super) name: Option<String>,
+    /// The fields the controller's typed parameters require.
+    pub(super) params: ParamFields,
+    pub(super) target: Target,
+    /// Whether this is a fallback for its group's prefix and domain.
+    pub(super) fallback: bool,
+    pub(super) constraints: Vec<ConstraintSpec>,
+    pub(super) middleware: Vec<MiddlewareOp>,
+    pub(super) scoped_bindings: Option<ScopedBindings>,
     pub(super) location: &'static Location<'static>,
 }
 
+/// What a route runs, as its catalog entry describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A controller, which identifies the route for URL generation.
+    Controller,
+    /// A redirect to another URI.
+    Redirect { to: String, status: StatusCode },
+}
+
+/// One step in building a scope's middleware, in the order it was declared.
+pub(super) enum MiddlewareOp {
+    /// Middleware added inside what the scope already runs.
+    Add(Vec<MiddlewareFactory>),
+    /// Removes every middleware of a type the scope runs so far, including
+    /// middleware inherited from enclosing scopes and application defaults.
+    Without(TypeId),
+}
+
+/// A capture constraint and where it was declared, for diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConstraintSpec {
+    pub(super) name: String,
+    pub(super) expression: String,
+    pub(super) location: &'static Location<'static>,
+}
+
+/// Which nested model bindings of a route must belong to the model of the
+/// parameter before them.
+///
+/// For example, with scoping, `/users/{user}/posts/{post}` finds only the
+/// user's posts. Route-model binding reads this setting from
+/// [`RouteInfo::scoped_bindings`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ScopedBindings {
+    /// Only bindings that name a field, such as `{post:slug}`.
+    #[default]
+    CustomKeys,
+    /// Every nested binding.
+    All,
+    /// No binding, not even one that names a field.
+    None,
+}
+
+/// Generates the constraint helpers shared by routes and route groups.
+macro_rules! constraint_helpers {
+    ($receiver:ty) => {
+        /// Constrains a capture to ASCII digits.
+        #[track_caller]
+        pub fn where_number(self: $receiver, name: impl Into<String>) -> $receiver {
+            self.constraint(name, "[0-9]+")
+        }
+
+        /// Constrains a capture to ASCII letters.
+        #[track_caller]
+        pub fn where_alpha(self: $receiver, name: impl Into<String>) -> $receiver {
+            self.constraint(name, "[a-zA-Z]+")
+        }
+
+        /// Constrains a capture to ASCII letters and digits.
+        #[track_caller]
+        pub fn where_alphanumeric(self: $receiver, name: impl Into<String>) -> $receiver {
+            self.constraint(name, "[a-zA-Z0-9]+")
+        }
+
+        /// Constrains a capture to a hyphenated UUID, in either letter case.
+        #[track_caller]
+        pub fn where_uuid(self: $receiver, name: impl Into<String>) -> $receiver {
+            self.constraint(
+                name,
+                "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            )
+        }
+
+        /// Constrains a capture to a ULID, in either letter case.
+        #[track_caller]
+        pub fn where_ulid(self: $receiver, name: impl Into<String>) -> $receiver {
+            self.constraint(name, "[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}")
+        }
+
+        /// Constrains a capture to one of the given values, matched exactly.
+        #[track_caller]
+        pub fn where_in(
+            self: $receiver,
+            name: impl Into<String>,
+            values: impl IntoIterator<Item = impl AsRef<str>>,
+        ) -> $receiver {
+            let alternatives: Vec<String> = values
+                .into_iter()
+                .map(|value| regex::escape(value.as_ref()))
+                .collect();
+            self.constraint(name, format!("(?:{})", alternatives.join("|")))
+        }
+    };
+}
+
+pub(super) use constraint_helpers;
+
 impl Route<'_> {
-    /// Assigns a name, qualified by the containing groups' name prefixes.
+    /// Adds middleware to the route, inside the middleware of its groups.
     ///
-    /// The final name must be nonempty and unique across all route declarations.
-    /// Names support generation through the compiled routing table.
-    /// Calling this again replaces the previously assigned name.
-    pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
-        self.declaration.name = Some(name.into());
-        self
-    }
-
-    /// Sets or replaces a capture's full-value Rust regex, including inherited captures.
-    ///
-    /// Unknown captures and invalid expressions fail in [`super::Router::build`].
-    pub fn constraint(&mut self, name: impl Into<String>, regex: impl Into<String>) -> &mut Self {
-        set_constraint(&mut self.declaration.constraints, name.into(), regex.into());
-        self
-    }
-
-    /// Adds middleware around this route in registration order.
-    ///
-    /// It runs after table and group middleware, only when this route is selected
-    /// and its captures have been decoded successfully.
+    /// It runs only when this route is selected and its captures have been
+    /// decoded successfully.
     #[track_caller]
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         self.declaration
             .middleware
-            .extend(middleware.into_group().into_entries());
+            .push(MiddlewareOp::Add(middleware.into_group().into_entries()));
+        self
+    }
+
+    /// Opts the route out of middleware of type `M`.
+    ///
+    /// It removes `M` wherever it was added before this call: by the
+    /// route's groups, by a route file's middleware group, as an application
+    /// default such as `body_limit`, or earlier on this route. Middleware
+    /// added after this call still runs. Application middleware, which runs
+    /// before routing, is unaffected.
+    pub fn without_middleware<M: Middleware>(&mut self) -> &mut Self {
+        self.declaration
+            .middleware
+            .push(MiddlewareOp::Without(TypeId::of::<M>()));
+        self
+    }
+
+    /// Sets or replaces a capture's full-value Rust regex, including captures
+    /// of the groups' prefix and domain.
+    ///
+    /// Unknown captures and invalid expressions fail when the routes are built.
+    #[track_caller]
+    pub fn constraint(&mut self, name: impl Into<String>, regex: impl Into<String>) -> &mut Self {
+        set_constraint(
+            &mut self.declaration.constraints,
+            ConstraintSpec {
+                name: name.into(),
+                expression: regex.into(),
+                location: Location::caller(),
+            },
+        );
+        self
+    }
+
+    constraint_helpers!(&mut Self);
+
+    /// Scopes every nested model binding to the model of the parameter before
+    /// it. By default, only a binding that names a field, such as
+    /// `{post:slug}`, is scoped.
+    pub fn scope_bindings(&mut self) -> &mut Self {
+        self.declaration.scoped_bindings = Some(ScopedBindings::All);
+        self
+    }
+
+    /// Binds each model by its own parameter alone, even one that names a field.
+    pub fn without_scoped_bindings(&mut self) -> &mut Self {
+        self.declaration.scoped_bindings = Some(ScopedBindings::None);
         self
     }
 }
 
 /// Read-only metadata for one compiled route declaration.
 ///
-/// A multi-method registration has one catalog entry. Implicit HEAD and the root
-/// fallback are not separate catalog entries. Executable objects remain private.
+/// A multi-method registration and a route with optional parameters each
+/// have one catalog entry. Implicit HEAD and fallbacks are not catalog
+/// entries. Executable objects remain private.
 #[derive(Debug)]
 pub struct RouteInfo {
     pub(super) pattern: Pattern,
+    pub(super) domain: Option<Domain>,
     pub(super) methods: Vec<Method>,
-    pub(super) name: Option<String>,
+    pub(super) handler: TypeId,
+    pub(super) handler_name: &'static str,
+    pub(super) target: Target,
+    pub(super) middleware: Box<[&'static str]>,
+    pub(super) scoped_bindings: ScopedBindings,
     pub(super) location: &'static Location<'static>,
+}
+
+/// What a route runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RouteTarget<'a> {
+    /// A controller, named by its path.
+    Controller(&'static str),
+    /// A redirect to another URI with a status.
+    Redirect { to: &'a str, status: StatusCode },
 }
 
 impl RouteInfo {
     /// Returns the URI-ready matching pattern, including group prefixes.
-    ///
     #[inline]
     pub fn path(&self) -> &str {
         self.pattern.as_str()
@@ -90,16 +231,51 @@ impl RouteInfo {
         &self.pattern
     }
 
+    /// Returns the host pattern of the route's group, when it has one.
+    #[inline]
+    pub fn domain(&self) -> Option<&Domain> {
+        self.domain.as_ref()
+    }
+
     /// Returns explicitly registered methods in registration order.
     #[inline]
     pub fn methods(&self) -> &[Method] {
         &self.methods
     }
 
-    /// Returns the fully qualified route name, when assigned.
+    /// Returns what the route runs.
     #[inline]
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+    pub fn target(&self) -> RouteTarget<'_> {
+        match &self.target {
+            Target::Controller => RouteTarget::Controller(self.handler_name),
+            Target::Redirect { to, status } => RouteTarget::Redirect { to, status: *status },
+        }
+    }
+
+    /// Returns the path of the controller that handles the route, for diagnostics.
+    #[inline]
+    pub fn handler(&self) -> &'static str {
+        self.handler_name
+    }
+
+    /// Returns whether `controller` handles this route, as in `route.is(posts::show)`.
+    #[inline]
+    pub fn is<C: Controller>(&self, _: C) -> bool {
+        self.handler == TypeId::of::<C>()
+    }
+
+    /// Returns the paths of the route's middleware, outermost first.
+    ///
+    /// Application middleware, which runs before routing, is not listed.
+    #[inline]
+    pub fn middleware(&self) -> &[&'static str] {
+        &self.middleware
+    }
+
+    /// Returns which nested model bindings are scoped to their parents.
+    #[inline]
+    pub fn scoped_bindings(&self) -> ScopedBindings {
+        self.scoped_bindings
     }
 
     /// Returns the source location where the route was registered.
@@ -109,10 +285,10 @@ impl RouteInfo {
     }
 }
 
-pub(super) fn set_constraint(constraints: &mut Vec<(String, String)>, name: String, regex: String) {
-    if let Some((_, prior)) = constraints.iter_mut().find(|(prior, _)| *prior == name) {
-        *prior = regex;
-    } else {
-        constraints.push((name, regex));
+/// Adds a constraint, replacing an earlier one for the same capture in place.
+pub(super) fn set_constraint(constraints: &mut Vec<ConstraintSpec>, constraint: ConstraintSpec) {
+    match constraints.iter_mut().find(|prior| prior.name == constraint.name) {
+        Some(prior) => *prior = constraint,
+        None => constraints.push(constraint),
     }
 }

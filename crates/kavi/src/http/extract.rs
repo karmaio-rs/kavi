@@ -38,7 +38,7 @@ use headers::{Header, HeaderMapExt, HeaderName};
 use serde::de::DeserializeOwned;
 
 use super::{
-    Body, HeaderMap, Request, RoutingInfo,
+    Body, HeaderMap, Request,
     body::{BufferedBodyLimit, CollectError, Error as BodySourceError},
 };
 
@@ -150,40 +150,67 @@ impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o, BufferedBodyLimit> for
     }
 }
 
-/// Extracts typed path parameters from the matched route.
+/// Extracts the route's parameters into `T`.
 ///
-/// The router populates the path parameters before the controller is called.
-/// This extractor deserializes them into `T`.
-///
-/// Supports structs and maps by parameter name, tuples and sequences in capture
-/// order, and scalar values when exactly one parameter was captured. Values are
-/// decoded by the router and are never interpreted as query-string syntax.
+/// `T` may be one value, a tuple in parameter order, or a struct whose fields
+/// name the parameters, such as a controller's `#[controller(params = T)]`
+/// type. Domain parameters come before path parameters. A trailing optional
+/// parameter the request left out is absent, so deserialize it into an
+/// `Option`. Values are decoded by the router and are never interpreted as
+/// query-string syntax. [`super::RequestExt::params`] reads them the same way.
 ///
 /// # Errors
 ///
-/// Returns [`PathError::Missing`] if routing metadata is absent, or
-/// [`PathError::Deserialize`] if deserialization fails.
-pub struct Path<T>(pub T);
+/// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is
+/// [`ParamsError::Invalid`], which responds with a `404`, because there's no
+/// such page. Parameters that don't fit `T` at all are a mistake in the code,
+/// [`ParamsError::Mismatch`], as is extracting them for a request without a
+/// route, [`ParamsError::Unrouted`]; both respond with a `500`.
+pub struct Params<T>(pub T);
 
-/// Errors produced by the [`Path`] extractor.
+/// Errors produced when reading a route's parameters into a type.
 #[derive(Debug, thiserror::Error)]
-pub enum PathError {
-    /// The request has not been routed.
-    #[error("routing metadata is missing")]
-    Missing,
-    /// The path parameters could not be deserialized.
-    #[error("failed to deserialize path parameters: {0}")]
-    Deserialize(#[from] serde::de::value::Error),
+pub enum ParamsError {
+    /// The request has no route, as for a fallback, so it has no parameters.
+    #[error("the request has no route, so it has no route parameters")]
+    Unrouted,
+    /// A parameter doesn't parse as its type, so the page doesn't exist.
+    #[error("a route parameter doesn't parse: {message}")]
+    Invalid {
+        /// What didn't parse.
+        message: String,
+    },
+    /// The route's parameters don't fit the type.
+    #[error("the route's parameters don't fit `{ty}`: {message}")]
+    Mismatch {
+        /// The type the parameters were read into.
+        ty: &'static str,
+        /// How they don't fit.
+        message: String,
+    },
 }
 
-impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Path<T> {
-    type Error = PathError;
+impl ParamsError {
+    /// Classifies a deserialization failure by what it blames.
+    pub(crate) fn deserialize<T>(error: &crate::support::serde::Error) -> Self {
+        match error.kind() {
+            crate::support::serde::ErrorKind::Value => Self::Invalid {
+                message: error.to_string(),
+            },
+            crate::support::serde::ErrorKind::Shape => Self::Mismatch {
+                ty: std::any::type_name::<T>(),
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Params<T> {
+    type Error = ParamsError;
 
     #[inline]
     async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
-        let params = request.extensions().get::<RoutingInfo>().ok_or(PathError::Missing)?;
-        let value = T::deserialize(crate::support::serde::Pairs(params.params()))?;
-        Ok(Path(value))
+        super::RequestExt::params(request).map(Params)
     }
 }
 
@@ -429,7 +456,7 @@ impl std::error::Error for TypedHeaderError {
 /// Extraction may await I/O, such as authentication or tenant lookup,
 /// while borrowing the request immutably and preserving the body.
 ///
-/// Built-in implementations include [`Query`], [`Path`], and [`RawHeaders`].
+/// Built-in implementations include [`Query`], [`Params`], and [`RawHeaders`].
 /// With the `cookies` feature, cookie jars are also available as head extractors.
 /// JSON extraction consumes the body instead.
 /// See [`FromRequestBody`] for body-consuming extractors.
@@ -485,21 +512,32 @@ pub trait FromRequestBody<'r, 'o, O: ?Sized = ()>: Sized {
     async fn from_body(request: &'r Request, body: Body, options: &'o O) -> Result<Self, Self::Error>;
 }
 
-/// Errors produced when extracting a typed path parameter.
+/// Errors produced when reading one route parameter.
 #[derive(Debug, thiserror::Error)]
 pub enum ParamError {
-    /// The router did not capture a parameter with this name.
-    #[error("missing path parameter: {name}")]
+    /// The route has no parameter with this name, or the request left the
+    /// optional parameter out, or the request has no route.
+    #[error("missing route parameter: {name}")]
     Missing {
         /// The parameter name that was requested.
         name: String,
     },
-    /// The parameter value could not be deserialized into the target type.
-    #[error("failed to deserialize path parameter {name}: {source}")]
-    Deserialize {
-        /// The parameter name being deserialized.
+    /// The value doesn't parse as the type, so the page doesn't exist.
+    #[error("route parameter {name} doesn't parse: {message}")]
+    Invalid {
+        /// The parameter name.
         name: String,
-        /// The deserialization error.
-        source: serde::de::value::Error,
+        /// What didn't parse.
+        message: String,
+    },
+    /// The type can't hold one parameter's value.
+    #[error("route parameter {name} doesn't fit `{ty}`: {message}")]
+    Mismatch {
+        /// The parameter name.
+        name: String,
+        /// The type the value was read into.
+        ty: &'static str,
+        /// How it doesn't fit.
+        message: String,
     },
 }

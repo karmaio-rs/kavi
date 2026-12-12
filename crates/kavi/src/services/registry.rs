@@ -231,12 +231,6 @@ impl Services {
         })
     }
 
-    /// Creates a registry without services, for routers that need none.
-    pub(crate) fn empty() -> Self {
-        let table = Table::assemble(Vec::new()).unwrap_or_else(|_| unreachable!("an empty table has no problems"));
-        Self::worker(Arc::new(table), Arc::new(Config::default()), &[])
-    }
-
     /// Builds every shared service, in registration order.
     ///
     /// # Errors

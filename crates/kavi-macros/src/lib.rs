@@ -1,4 +1,4 @@
-//! Typed routes, service factories, configuration sections, and handler adapters for Kavi.
+//! Handlers, resource routes, service factories, configuration sections, and handler adapters for Kavi.
 
 #![forbid(unsafe_code)]
 
@@ -10,9 +10,9 @@ mod generics;
 mod handler;
 mod http_status;
 mod provider;
+mod resource;
 mod section;
 mod service;
-mod typed_path;
 
 /// Implements `kavi::Provider`, registering each field as an instance.
 ///
@@ -103,13 +103,21 @@ pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
 /// #[controller]
 /// pub async fn show(posts: &PostRepository, request: &mut Request) -> Result<JsonResponse<Post>, Error> { todo!() }
 ///
-/// router.get("/posts/{id}", posts::show);
+/// route.get("/posts/{id}", posts::show);
 /// ```
 ///
 /// The function becomes a unit struct named after it, so its name is both the
 /// value you register and the type that identifies the route, as in
-/// `kavi::url::route(posts::show, ..)`. The function itself is nested,
-/// unchanged, inside the generated `Controller::handle`.
+/// `kavi::url::route(posts::show, ..)`, including inside the function itself.
+/// The function is nested, unchanged apart from its name, inside the
+/// generated `Controller::handle`.
+///
+/// `#[controller(params = T)]` declares the route parameters as a struct `T`
+/// whose fields name them, deriving `Serialize` and `Deserialize`. Links to
+/// the controller's route then take a `T`, checked at compile time, and the
+/// application fails to start when the route's parameters and `T`'s fields
+/// differ. Read them with `request.params::<T>()`. Without `params`, links
+/// take untyped forms: a value, a tuple, or `(name, value)` pairs.
 ///
 /// The return value converts through `IntoResponse`, including `Result<T, E>`
 /// when both branches do; a returned `kavi::Error` reaches the application's
@@ -172,22 +180,24 @@ pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Derives a typed route pattern, encoded path formatting, and metadata extraction.
+/// Registers a resource's routes from a module's controllers named after the
+/// resource actions: `index`, `create`, `store`, `show`, `edit`, `update`,
+/// and `destroy`.
 ///
-/// Declare the path with `#[typed_path("/users/{id}")]`. Named fields must match
-/// captures exactly; tuple fields follow capture order; unit structs have no
-/// captures. An optional `crate = "framework_alias"` selects a renamed Kavi crate.
+/// `resource!(photos)` registers each of those controllers that `photos`
+/// defines, under the resource name `photos`. A nested module names a nested
+/// resource, so `resource!(photos::comments)` registers `photos.comments`,
+/// with paths such as `/photos/{photo}/comments`. Modules up to and including
+/// a `controllers` module are left out of the name, and underscores become
+/// hyphens. List the actions to register only some of them, as in
+/// `resource!(photos::{index, show})`.
 ///
-/// Malformed captures, duplicate names, mismatched fields, multiple captures
-/// within a segment, and nonterminal catch-alls produce compilation errors.
-/// Field constraints use `#[typed_path(constraint = r"[0-9]+")]`; invalid regexes
-/// also produce compilation errors. Literal Unicode and escaped braces are encoded
-/// during expansion; captured values are encoded when formatted.
-/// The generated head extractor ignores its supplied options and works with any
-/// extraction call. Captures remain owned values.
-#[proc_macro_derive(TypedPath, attributes(typed_path))]
-pub fn derive_typed_path(input: TokenStream) -> TokenStream {
-    typed_path::expand(parse_macro_input!(input as DeriveInput))
+/// The macro calls `route.resource(..)`, so it expects the router to be named
+/// `route`, as in `fn routes(route: &mut Router)`. It returns the
+/// `ResourceRoutes`, for configuring the routes further.
+#[proc_macro]
+pub fn resource(input: TokenStream) -> TokenStream {
+    resource::expand(parse_macro_input!(input as syn::UseTree))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

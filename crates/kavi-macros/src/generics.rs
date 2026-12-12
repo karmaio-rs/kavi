@@ -144,8 +144,4 @@ impl Names {
         }
         format_ident!("{name}", span = Span::mixed_site())
     }
-
-    pub(super) fn fresh_lifetime(&mut self, base: &str) -> Lifetime {
-        Lifetime::new(&format!("'{}", self.fresh(base)), Span::mixed_site())
-    }
 }

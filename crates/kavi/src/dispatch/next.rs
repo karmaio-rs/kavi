@@ -24,6 +24,8 @@ pub struct Next<'a> {
 
 pub(crate) enum Terminal<'a> {
     Controller(&'a dyn ErasedController),
+    /// A response the framework produces itself, such as an automatic `OPTIONS` answer.
+    Response(Box<Response>),
     /// A framework rejection, such as an unmatched path or a disallowed method.
     Error(Box<Error>),
 }
@@ -75,6 +77,7 @@ impl<'a> Next<'a> {
         }
         match self.terminal {
             Terminal::Controller(controller) => controller.call(request).await,
+            Terminal::Response(response) => Ok(*response),
             Terminal::Error(error) => Err(*error),
         }
     }

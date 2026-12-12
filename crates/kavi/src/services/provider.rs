@@ -55,12 +55,14 @@ pub trait Provider: Send + Sync + 'static {
         let _ = services;
     }
 
-    /// Adds this provider's routes and router middleware to a worker's router.
+    /// Adds this provider's routes to a worker's router, before the
+    /// application's route files. A package's fallback is replaced by an
+    /// application fallback for the same domain and prefix.
     ///
     /// # Errors
     /// Returns a failure that stops the worker's build.
-    fn routes(&self, router: &mut Router) -> Result<(), Error> {
-        let _ = router;
+    fn routes(&self, route: &mut Router) -> Result<(), Error> {
+        let _ = route;
         Ok(())
     }
 

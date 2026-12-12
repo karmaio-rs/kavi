@@ -1,15 +1,14 @@
 use http::uri::Scheme;
 use serde::de::DeserializeOwned;
-use std::{
-    net::{IpAddr, SocketAddr},
-    ops::Range,
-};
+use std::net::{IpAddr, SocketAddr};
 
-use crate::routing::{Param, RouteParams};
+use std::rc::Rc;
+
+use crate::{Error, context, dispatch::Controller, routing::RouteModel};
 
 use super::{
     Request, Uri,
-    extract::{FromRequestBody, FromRequestHead, ParamError, QueryError},
+    extract::{FromRequestBody, FromRequestHead, ParamError, ParamsError, QueryError},
     metadata::RequestMetadata,
 };
 
@@ -30,96 +29,6 @@ pub struct ConnectionInfo {
     pub local_addr: SocketAddr,
     /// The actual accepted transport's scheme, independent of proxy headers.
     pub scheme: Scheme,
-}
-
-/// Request routing metadata inserted before route middleware and the controller.
-///
-/// Captures borrow an owned snapshot of the original URI when decoding is
-/// unnecessary. Encoded captures own their decoded strings. Route labels share
-/// one owned buffer. Changing the request URI does not change these parameters.
-/// Cloning copies labels and decoded strings and clones the URI snapshot.
-#[derive(Clone, Debug)]
-pub struct RoutingInfo {
-    uri: Option<super::Uri>,
-    labels: String,
-    path: Range<usize>,
-    name: Option<Range<usize>>,
-    params: Vec<Param>,
-}
-
-impl RoutingInfo {
-    pub(crate) fn new<'a>(
-        uri: &super::Uri,
-        path: &str,
-        name: Option<&str>,
-        names: impl ExactSizeIterator<Item = &'a str> + Clone,
-        mut params: Vec<Param>,
-    ) -> Self {
-        debug_assert_eq!(names.len(), params.len());
-        let uri = params.iter().any(Param::borrows_path).then(|| uri.clone());
-        let capacity = path.len() + name.map_or(0, str::len) + names.clone().map(str::len).sum::<usize>();
-        let mut labels = String::with_capacity(capacity);
-        labels.push_str(path);
-        let path = 0..labels.len();
-        let name = name.map(|name| {
-            let start = labels.len();
-            labels.push_str(name);
-            start..labels.len()
-        });
-        for (name, param) in names.zip(&mut params) {
-            let start = labels.len();
-            labels.push_str(name);
-            param.name = start..labels.len();
-        }
-        Self {
-            uri,
-            labels,
-            path,
-            name,
-            params,
-        }
-    }
-
-    /// Returns decoded path captures in recognition order.
-    #[inline]
-    pub fn params(&self) -> RouteParams<'_> {
-        RouteParams::new(
-            self.uri.as_ref().map_or("", super::Uri::path),
-            &self.labels,
-            &self.params,
-        )
-    }
-
-    /// Returns the full matched path pattern.
-    #[inline]
-    pub fn matched_path(&self) -> &str {
-        &self.labels[self.path.clone()]
-    }
-
-    /// Returns the fully qualified route name, when assigned.
-    #[inline]
-    pub fn route_name(&self) -> Option<&str> {
-        self.name.as_ref().map(|range| &self.labels[range.clone()])
-    }
-
-    /// Returns the value of a single path parameter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParamError::Missing`] if no parameter with this name was captured,
-    /// or [`ParamError::Deserialize`] if conversion into `T` fails.
-    pub fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
-        self.params()
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| v)
-            .ok_or_else(|| ParamError::Missing { name: name.to_owned() })
-            .and_then(|v| {
-                T::deserialize(crate::support::serde::Scalar(v)).map_err(|e| ParamError::Deserialize {
-                    name: name.to_owned(),
-                    source: e,
-                })
-            })
-    }
 }
 
 /// Request-specific metadata and extraction helpers for the standard HTTP request.
@@ -160,24 +69,43 @@ pub trait RequestExt {
     /// Returns the captured HTTP(S) origin, if scheme and authority are both known.
     fn origin(&self) -> Option<Uri>;
 
-    /// Returns the matched route pattern after recognition.
-    fn matched_route(&self) -> Option<&str>;
-
-    /// Returns the fully qualified name of the selected route, if named.
-    fn route_name(&self) -> Option<&str>;
-
-    /// Returns the route parameters decoded exactly once by the router.
+    /// Deserializes a captured path parameter of the request's route by name.
     ///
-    /// Iterate borrowed pairs directly with `for (name, value) in request.route_params()`.
-    /// Values remain those selected from the original URI, even after URI changes.
-    fn route_params(&self) -> RouteParams<'_>;
-
-    /// Deserializes a captured path parameter by name.
+    /// The route is read from the current [`crate::context::Context`]; see
+    /// [`crate::context::Context::route`] for the route's other details.
+    /// Values remain those recognized from the original URI, even after URI
+    /// changes.
     ///
     /// # Errors
-    /// Returns [`ParamError::Missing`] for an absent parameter, or
-    /// [`ParamError::Deserialize`] when conversion fails.
+    /// Returns [`ParamError::Missing`] for an absent parameter or an unrouted
+    /// request, [`ParamError::Invalid`], a `404`, when the value doesn't parse,
+    /// or [`ParamError::Mismatch`] when `T` can't hold one value.
     fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError>;
+
+    /// Deserializes all of the route's parameters into `T`, as the
+    /// [`super::extract::Params`] extractor does.
+    ///
+    /// For a controller with `#[controller(params = T)]`, this reads its
+    /// parameter struct: `let ShowPost { post } = request.params()?;`.
+    ///
+    /// # Errors
+    /// Returns [`ParamsError::Invalid`], a `404`, when a value doesn't parse,
+    /// and [`ParamsError::Mismatch`] or [`ParamsError::Unrouted`] for mistakes
+    /// in the code.
+    fn params<T: DeserializeOwned>(&self) -> Result<T, ParamsError>;
+
+    /// Returns whether the request was routed to `controller`, as in
+    /// `request.route_is(posts::show)`.
+    fn route_is<C: Controller>(&self, controller: C) -> bool;
+
+    /// Returns the record the route's [`RouteModel::PARAMETER`] names, found
+    /// once per request, as the [`crate::routing::Bound`] extractor does.
+    ///
+    /// # Errors
+    /// Returns a `404` when the key doesn't parse or names no record, the
+    /// error from [`RouteModel::find`], or an error when the request has no
+    /// route or the route has no parameter for `T`.
+    async fn model<T: RouteModel>(&self) -> Result<Rc<T>, Error>;
 
     /// Deserializes the query string into a typed value.
     ///
@@ -320,30 +248,31 @@ impl RequestExt for Request {
         self.extensions().get::<RequestMetadata>()?.origin()
     }
 
-    #[inline]
-    fn matched_route(&self) -> Option<&str> {
-        self.extensions().get::<RoutingInfo>().map(RoutingInfo::matched_path)
-    }
-
-    #[inline]
-    fn route_name(&self) -> Option<&str> {
-        self.extensions().get::<RoutingInfo>().and_then(RoutingInfo::route_name)
-    }
-
-    #[inline]
-    fn route_params(&self) -> RouteParams<'_> {
-        self.extensions()
-            .get::<RoutingInfo>()
-            .map(RoutingInfo::params)
-            .unwrap_or_default()
-    }
-
-    #[inline]
     fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
-        self.extensions()
-            .get::<RoutingInfo>()
-            .ok_or_else(|| ParamError::Missing { name: name.to_owned() })
-            .and_then(|info| info.param(name))
+        let context = context::installed().ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
+        let route = context
+            .route()
+            .ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
+        route.param(name)
+    }
+
+    fn params<T: DeserializeOwned>(&self) -> Result<T, ParamsError> {
+        let context = context::installed().ok_or(ParamsError::Unrouted)?;
+        let route = context.route().ok_or(ParamsError::Unrouted)?;
+        route.params_as()
+    }
+
+    #[inline]
+    async fn model<T: RouteModel>(&self) -> Result<Rc<T>, Error> {
+        crate::routing::binding::find::<T>().await
+    }
+
+    #[inline]
+    fn route_is<C: Controller>(&self, controller: C) -> bool {
+        context::installed()
+            .as_deref()
+            .and_then(context::Context::route)
+            .is_some_and(|route| route.is(controller))
     }
 
     #[inline]

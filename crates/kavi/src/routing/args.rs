@@ -1,0 +1,463 @@
+//! Values that fill a route's parameters when linking to it.
+//!
+//! A controller declares how its links are checked through
+//! [`crate::dispatch::Controller::Params`]: [`Untyped`] controllers take
+//! untyped forms, and `#[controller(params = T)]` controllers take a `T`
+//! ([`Typed`]). [`RouteArgs`] connects the two, so `url::route` accepts only
+//! the forms a controller allows.
+
+use std::{any::type_name, borrow::Cow, fmt, marker::PhantomData};
+
+use serde::{
+    Deserialize, Serialize,
+    de::{self, Visitor},
+};
+use serde_json::Value as Json;
+
+use super::UrlError;
+
+/// How a controller's links fill its route's parameters.
+///
+/// Implemented only by [`Untyped`] and [`Typed`].
+pub trait ParamsKind: sealed::Sealed + 'static {
+    /// The field names the route's captures must match, for typed parameters.
+    #[doc(hidden)]
+    fn fields() -> ParamFields;
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// What a controller's parameter type requires of its route's captures.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamFields {
+    /// Any captures, filled by untyped forms.
+    Untyped,
+    /// Captures named exactly like these fields.
+    Struct {
+        ty: &'static str,
+        fields: &'static [&'static str],
+    },
+    /// The parameter type is not a struct with named fields.
+    NotStruct { ty: &'static str },
+}
+
+/// Links that take untyped forms: a single [`RouteParam`], a tuple of them
+/// in parameter order, or `(name, value)` pairs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Untyped;
+
+/// Links that take a `P`, whose fields name the route's parameters.
+///
+/// `#[controller(params = P)]` sets it. `P` derives `Serialize`, to fill
+/// links, and `Deserialize`, to read the parameters of a request.
+pub struct Typed<P>(PhantomData<fn() -> P>);
+
+impl sealed::Sealed for Untyped {}
+impl<P> sealed::Sealed for Typed<P> {}
+
+impl ParamsKind for Untyped {
+    #[inline]
+    fn fields() -> ParamFields {
+        ParamFields::Untyped
+    }
+}
+
+impl<P: Serialize + for<'de> Deserialize<'de> + 'static> ParamsKind for Typed<P> {
+    fn fields() -> ParamFields {
+        let ty = type_name::<P>();
+        match P::deserialize(FieldNames) {
+            Err(FieldsFound(Some(fields))) => ParamFields::Struct { ty, fields },
+            _ => ParamFields::NotStruct { ty },
+        }
+    }
+}
+
+/// A value that can fill a route parameter in an untyped link.
+///
+/// Implement it for your own types, such as models, to pass them directly, as
+/// in `url::route(users::show, &user)`.
+pub trait RouteParam {
+    /// The value as it appears in the URL, before encoding.
+    fn to_route_param(&self) -> Cow<'_, str>;
+
+    /// The value for a capture that may name a field, as `{post:slug}` does.
+    /// For a model, the value is that field; for other values, the value
+    /// itself. The error explains why the value can't fill the capture.
+    #[doc(hidden)]
+    fn __to_route_field(&self, field: Option<&str>) -> Result<Cow<'_, str>, String> {
+        let _ = field;
+        Ok(self.to_route_param())
+    }
+}
+
+macro_rules! display_route_param {
+    ($($ty:ty),* $(,)?) => {
+        $(impl RouteParam for $ty {
+            #[inline]
+            fn to_route_param(&self) -> Cow<'_, str> {
+                Cow::Owned(self.to_string())
+            }
+        })*
+    };
+}
+
+display_route_param!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool, char
+);
+
+impl RouteParam for str {
+    #[inline]
+    fn to_route_param(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl RouteParam for String {
+    #[inline]
+    fn to_route_param(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl RouteParam for Cow<'_, str> {
+    #[inline]
+    fn to_route_param(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl<T: RouteParam + ?Sized> RouteParam for &T {
+    #[inline]
+    fn to_route_param(&self) -> Cow<'_, str> {
+        (**self).to_route_param()
+    }
+
+    #[inline]
+    fn __to_route_field(&self, field: Option<&str>) -> Result<Cow<'_, str>, String> {
+        (**self).__to_route_field(field)
+    }
+}
+
+/// `None` leaves out an optional parameter, as an empty value does.
+impl<T: RouteParam> RouteParam for Option<T> {
+    #[inline]
+    fn to_route_param(&self) -> Cow<'_, str> {
+        self.as_ref().map_or(Cow::Borrowed(""), T::to_route_param)
+    }
+
+    #[inline]
+    fn __to_route_field(&self, field: Option<&str>) -> Result<Cow<'_, str>, String> {
+        self.as_ref()
+            .map_or(Ok(Cow::Borrowed("")), |value| value.__to_route_field(field))
+    }
+}
+
+/// A value kept until its capture says which of a model's fields fills it.
+type Value<'a> = Box<dyn RouteParam + 'a>;
+
+/// Route parameters by position and by name.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Values<'a> {
+    positional: Vec<Value<'a>>,
+    named: Vec<(String, Value<'a>)>,
+}
+
+impl fmt::Debug for Values<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Values")
+            .field("positional", &self.positional.len())
+            .field(
+                "named",
+                &self.named.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl<'a> Values<'a> {
+    /// Takes the value for a capture: the one named after it, or else the next
+    /// positional value.
+    fn take(&mut self, name: &str) -> Option<Value<'a>> {
+        match self.named.iter().position(|(key, _)| key == name) {
+            Some(index) => Some(self.named.remove(index).1),
+            None if !self.positional.is_empty() => Some(self.positional.remove(0)),
+            None => None,
+        }
+    }
+
+    /// Resolves the values of a route's captures, named and in order.
+    ///
+    /// Each value is converted for its capture's field. Named values that no
+    /// capture takes are returned for the query string.
+    pub(super) fn resolve<'c>(
+        mut self,
+        captures: impl IntoIterator<Item = (&'c str, Option<&'c str>)>,
+    ) -> Result<Resolved, UrlError> {
+        let mut values = Vec::new();
+        for (name, field) in captures {
+            let value = match self.take(name) {
+                Some(value) => Some(
+                    value
+                        .__to_route_field(field)
+                        .map_err(|reason| UrlError::InvalidParameter {
+                            name: name.to_owned(),
+                            reason,
+                        })?
+                        .into_owned(),
+                ),
+                None => None,
+            };
+            values.push((name.to_owned(), value.filter(|value| !value.is_empty())));
+        }
+        if !self.positional.is_empty() {
+            return Err(UrlError::TooManyParameters {
+                extra: self.positional.len(),
+            });
+        }
+        let query = self
+            .named
+            .into_iter()
+            .map(|(name, value)| (name, value.to_route_param().into_owned()))
+            .collect();
+        Ok(Resolved { values, query })
+    }
+}
+
+/// A route's capture values, and leftover named values for the query string.
+pub(super) struct Resolved {
+    values: Vec<(String, Option<String>)>,
+    pub(super) query: Vec<(String, String)>,
+}
+
+impl Resolved {
+    /// The value for a capture, if one was given and is not empty.
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find_map(|(capture, value)| (capture == name).then_some(value.as_deref()))
+            .flatten()
+    }
+}
+
+/// Values for a route's parameters, in a form the controller's [`ParamsKind`] allows.
+///
+/// Untyped controllers take `()`, a single [`RouteParam`], a tuple of two to
+/// six of them in parameter order, or arrays, slices, and vectors of
+/// `(name, value)` pairs. Typed controllers take their parameter struct, by
+/// value or by reference.
+pub trait RouteArgs<K: ParamsKind> {
+    #[doc(hidden)]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a;
+}
+
+impl RouteArgs<Untyped> for () {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError> {
+        Ok(Values::default())
+    }
+}
+
+impl<T: RouteParam> RouteArgs<Untyped> for T {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        Ok(Values {
+            positional: vec![Box::new(self)],
+            named: Vec::new(),
+        })
+    }
+}
+
+macro_rules! tuple_route_args {
+    ($($name:ident),+) => {
+        impl<$($name: RouteParam),+> RouteArgs<Untyped> for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+            where
+                Self: 'a,
+            {
+                let ($($name,)+) = self;
+                Ok(Values {
+                    positional: vec![$(Box::new($name)),+],
+                    named: Vec::new(),
+                })
+            }
+        }
+    };
+}
+
+tuple_route_args!(A, B);
+tuple_route_args!(A, B, C);
+tuple_route_args!(A, B, C, D);
+tuple_route_args!(A, B, C, D, E);
+tuple_route_args!(A, B, C, D, E, F);
+
+fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = (K, V)>) -> Values<'a> {
+    Values {
+        positional: Vec::new(),
+        named: pairs
+            .into_iter()
+            .map(|(key, value)| (key.as_ref().to_owned(), Box::new(value) as Value<'a>))
+            .collect(),
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for [(K, V); N] {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        Ok(named(self))
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for Vec<(K, V)> {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        Ok(named(self))
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for &[(K, V)] {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        Ok(named(self.iter().map(|(key, value)| (key, value))))
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for &[(K, V); N] {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        self.as_slice().into_values()
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for &Vec<(K, V)> {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        self.as_slice().into_values()
+    }
+}
+
+impl<P: Serialize> RouteArgs<Typed<P>> for P
+where
+    Typed<P>: ParamsKind,
+{
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        typed_values(&self)
+    }
+}
+
+impl<P: Serialize> RouteArgs<Typed<P>> for &P
+where
+    Typed<P>: ParamsKind,
+{
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        typed_values(self)
+    }
+}
+
+/// Serializes a parameter struct's fields into named values, leaving out
+/// fields that serialize as `None`.
+fn typed_values<P: Serialize>(params: &P) -> Result<Values<'static>, UrlError> {
+    let invalid = |reason: String| UrlError::InvalidParameter {
+        name: type_name::<P>().to_owned(),
+        reason,
+    };
+    let Json::Object(fields) = serde_json::to_value(params).map_err(|error| invalid(error.to_string()))? else {
+        return Err(invalid(
+            "route parameters must be a struct with named fields".to_owned(),
+        ));
+    };
+    let mut values = Vec::with_capacity(fields.len());
+    for (name, value) in fields {
+        let value = match value {
+            Json::Null => continue,
+            Json::String(value) => value,
+            Json::Bool(value) => value.to_string(),
+            Json::Number(value) => value.to_string(),
+            Json::Array(_) | Json::Object(_) => {
+                return Err(invalid(format!(
+                    "route parameter `{name}` must be a scalar, a string, a unit enum variant, or an option of one"
+                )));
+            }
+        };
+        values.push((name, value));
+    }
+    Ok(named(values))
+}
+
+/// Finds a struct's field names by deserializing it from nothing.
+struct FieldNames;
+
+/// Carries the field names out of [`FieldNames`], or `None` for a type that
+/// isn't a struct with named fields.
+#[derive(Debug)]
+struct FieldsFound(Option<&'static [&'static str]>);
+
+impl fmt::Display for FieldsFound {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("field names")
+    }
+}
+
+impl std::error::Error for FieldsFound {}
+
+impl de::Error for FieldsFound {
+    #[inline]
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self(None)
+    }
+}
+
+impl<'de> de::Deserializer<'de> for FieldNames {
+    type Error = FieldsFound;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, FieldsFound> {
+        Err(FieldsFound(None))
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, FieldsFound> {
+        Err(FieldsFound(Some(fields)))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}

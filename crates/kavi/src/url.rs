@@ -1,47 +1,89 @@
-//! Generating paths to the application's routes from anywhere in a unit of work.
+//! Generating links to the application's routes from anywhere in a unit of work.
 //!
 //! Links are resolved against the current worker's routing table, so model
 //! methods, mailers, and helpers can link to a route without being handed the
 //! table. Each route's group prefixes are included. Code that holds the
 //! application can use [`crate::Application::routes`] directly.
 //!
+//! A route is linked to by its controller. A controller with typed parameters
+//! takes its parameter struct, checked at compile time; others take a value, a
+//! tuple of values in parameter order, or `(name, value)` pairs:
+//!
 //! ```rust
 //! use kavi::{Error, controller};
 //! use kavi::http::{Request, Uri};
+//! use serde::{Deserialize, Serialize};
 //!
-//! #[controller]
-//! async fn show(request: &mut Request) -> &'static str {
+//! #[derive(Serialize, Deserialize)]
+//! pub struct ShowPost {
+//!     post: u64,
+//! }
+//!
+//! #[controller(params = ShowPost)]
+//! async fn show(_request: &mut Request) -> &'static str {
 //!     "A post"
 //! }
 //!
-//! struct Post { id: u64 }
+//! #[controller]
+//! async fn show_comment(_request: &mut Request) -> &'static str {
+//!     "A comment"
+//! }
 //!
-//! impl Post {
-//!     fn url(&self) -> Result<Uri, Error> {
-//!         kavi::url::route(show, &[("id", &self.id.to_string())])
-//!     }
+//! fn links() -> Result<(Uri, Uri), Error> {
+//!     // `/posts/{post}`
+//!     let post = kavi::url::route(show, ShowPost { post: 42 })?;
+//!     // `/posts/{post}/comments/{comment}`
+//!     let comment = kavi::url::route(show_comment, (42, 7))?;
+//!     Ok((post, comment))
 //! }
 //! ```
+//!
+//! Templates, which can't name a controller's type, link by the end of the
+//! controller's path with [`named`], such as `posts::show`.
 
-use crate::{Error, context, dispatch::Controller, http::Uri};
+use crate::{
+    Error, context,
+    dispatch::Controller,
+    http::Uri,
+    routing::{RouteArgs, RouteInfo, Untyped},
+};
 
-/// Generates the path of the route `controller` is registered on.
+/// Generates a link to the route `controller` handles.
 ///
-/// The controller identifies its route by type, so pass the name it was
-/// registered with, such as `posts::show`. `params` binds each capture.
+/// The values fill the domain's parameters first, then the path's. Named
+/// values that aren't parameters become the query string. Trailing optional
+/// parameters may be left out, and an empty value or `None` leaves its
+/// parameter out. The link is a path, or for a route with a domain an absolute
+/// URL on that host, with the current request's scheme and port, or `https`
+/// outside a request.
 ///
 /// # Errors
-/// Returns an error outside every unit of work, when the controller isn't
-/// registered on exactly one route, or for invalid capture bindings.
-pub fn route<C: Controller>(controller: C, params: &[(&str, &str)]) -> Result<Uri, Error> {
-    Ok(context::current()?.app().routes.path_to(&controller, params)?)
+/// Returns an error outside every unit of work, when the controller doesn't
+/// handle exactly one route, or when the values don't fill its parameters.
+pub fn route<C: Controller>(controller: C, args: impl RouteArgs<C::Params>) -> Result<Uri, Error> {
+    let context = context::current()?;
+    let route = context.app().routes.route_of(controller)?;
+    link(route, args, context.request().and_then(context::RequestInfo::origin))
 }
 
-/// Generates the path of the route with the fully qualified `name`.
+/// Generates a link to the route whose controller's path ends with `name`,
+/// such as `posts::show`, with untyped values, as [`route`] does.
 ///
 /// # Errors
-/// Returns an error outside every unit of work, for an unknown name, or for
-/// invalid capture bindings.
-pub fn named(name: &str, params: &[(&str, &str)]) -> Result<Uri, Error> {
-    Ok(context::current()?.app().routes.path_for(name, params)?)
+/// Returns an error outside every unit of work, when no controller's path or
+/// several end with `name`, or when the values don't fill its parameters.
+pub fn named(name: &str, args: impl RouteArgs<Untyped>) -> Result<Uri, Error> {
+    let context = context::current()?;
+    let route = context.app().routes.route_named(name)?;
+    link(route, args, context.request().and_then(context::RequestInfo::origin))
+}
+
+fn link<K: crate::routing::ParamsKind>(
+    route: &RouteInfo,
+    args: impl RouteArgs<K>,
+    origin: Option<&Uri>,
+) -> Result<Uri, Error> {
+    // Only a route on another host needs an absolute URL.
+    let origin = route.domain().and(origin);
+    Ok(route.link(args.into_values()?, origin)?)
 }

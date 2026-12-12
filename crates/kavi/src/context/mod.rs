@@ -40,7 +40,7 @@ mod values;
 
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     fmt,
     hash::Hash,
@@ -51,6 +51,7 @@ use crate::{
     Error,
     foundation::AppParts,
     http::{Method, Uri},
+    routing::{CurrentRoute, Matched},
     services::ScopedCell,
 };
 
@@ -67,6 +68,8 @@ pub use values::Values;
 pub struct Context {
     app: Rc<AppParts>,
     request: Option<RequestInfo>,
+    /// The route recognized for the request, set once during dispatch.
+    route: OnceCell<Matched>,
     slots: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
     memos: RefCell<HashMap<MemoKey, MemoCell>>,
     /// Scoped services built for this unit of work, by binding.
@@ -82,11 +85,19 @@ pub struct Context {
 pub struct RequestInfo {
     method: Method,
     uri: Uri,
+    origin: Option<Uri>,
 }
 
 impl RequestInfo {
-    pub(crate) fn new(method: Method, uri: Uri) -> Self {
-        Self { method, uri }
+    pub(crate) fn new(method: Method, uri: Uri, origin: Option<Uri>) -> Self {
+        Self { method, uri, origin }
+    }
+
+    /// Returns the request's HTTP(S) origin, such as `https://example.com`,
+    /// when its scheme and host are known, honoring trusted proxies.
+    #[inline]
+    pub fn origin(&self) -> Option<&Uri> {
+        self.origin.as_ref()
     }
 
     /// Returns the request method.
@@ -129,6 +140,7 @@ impl Context {
         Rc::new(Self {
             app,
             request,
+            route: OnceCell::new(),
             slots: RefCell::default(),
             memos: RefCell::default(),
             scoped: RefCell::default(),
@@ -157,6 +169,24 @@ impl Context {
     #[inline]
     pub fn is_request(&self) -> bool {
         self.request.is_some()
+    }
+
+    /// Returns the route selected for this request.
+    ///
+    /// It is set once the request is routed, before route middleware runs, so
+    /// route middleware and the controller always see it. It is `None` in
+    /// application middleware before routing, for the fallback and requests
+    /// no route matched, and outside requests.
+    #[inline]
+    pub fn route(&self) -> Option<CurrentRoute<'_>> {
+        self.route.get().map(|matched| self.app.routes.current(matched))
+    }
+
+    /// Records the route recognized for the request.
+    pub(crate) fn set_route(&self, matched: Matched) {
+        if self.route.set(matched).is_err() {
+            unreachable!("a request is routed once");
+        }
     }
 
     /// Stores a typed value for this unit of work and returns the value it replaces.

@@ -75,6 +75,12 @@ impl<T: ?Sized> Deferred<T> {
         self.type_id
     }
 
+    /// Names the handler in diagnostics.
+    #[inline]
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Whether only the instance closest to the route runs.
     #[inline]
     pub(crate) fn exclusive(&self) -> bool {

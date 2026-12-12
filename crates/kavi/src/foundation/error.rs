@@ -9,7 +9,7 @@ use vakya::body::CollectError;
 use crate::http::{
     Body, MetadataError, Response,
     body::BodyLimitExceeded,
-    extract::{BodyError, FormError, JsonError, ParamError, PathError, QueryError, TextError},
+    extract::{BodyError, FormError, JsonError, ParamError, ParamsError, QueryError, TextError},
     multipart::MultipartError,
     response::forbids_content_type,
 };
@@ -581,16 +581,16 @@ pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<Statu
             TextError::Body(error) => collection_status(error),
         });
     }
-    if let Some(error) = error.downcast_ref::<PathError>() {
+    if let Some(error) = error.downcast_ref::<ParamsError>() {
         return Some(match error {
-            PathError::Missing => StatusCode::INTERNAL_SERVER_ERROR,
-            PathError::Deserialize(_) => StatusCode::BAD_REQUEST,
+            ParamsError::Invalid { .. } => StatusCode::NOT_FOUND,
+            ParamsError::Unrouted | ParamsError::Mismatch { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         });
     }
     if let Some(error) = error.downcast_ref::<ParamError>() {
         return Some(match error {
-            ParamError::Missing { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            ParamError::Deserialize { .. } => StatusCode::BAD_REQUEST,
+            ParamError::Invalid { .. } => StatusCode::NOT_FOUND,
+            ParamError::Missing { .. } | ParamError::Mismatch { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         });
     }
     if error.is::<QueryError>() || error.is::<MetadataError>() {

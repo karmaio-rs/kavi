@@ -1,550 +1,623 @@
-use std::{any::TypeId, collections::HashMap, panic::Location, rc::Rc};
+use std::{panic::Location, rc::Rc};
 
 use super::{
-    BuildError, Group, Pattern, Resource, ResourceRoutes, Route, RouteInfo, RoutingTable, TypedPath,
-    matcher::{Candidate, InsertError, Matcher, MatcherBuilder},
-    route::{DeclarationPattern, RouteDeclaration},
+    BuildError, Domain, MissingService, ParamFields, ParamsKind, Pattern, PatternError, Resource, ResourceRoutes,
+    Route, RouteGroup, RouteProblem, RoutingTable,
+    compile::{FallbackSpec, RouteCache, RouteSpec},
+    group::GroupSettings,
+    pattern::join,
+    redirect::RedirectTo,
+    resource::ResourceDeclaration,
+    route::{ConstraintSpec, MiddlewareOp, RouteDeclaration, ScopedBindings, Target, set_constraint},
     table::Endpoint,
 };
 use crate::{
-    dispatch::{Chains, Controller, ControllerFactory, IntoMiddleware, MiddlewareFactory, defer_controller},
-    http::Method,
+    dispatch::{Chains, Controller, IntoMiddleware, Middleware, MiddlewareFactory, defer_controller},
+    http::{Method, StatusCode},
     services::Services,
 };
 
-use super::MissingService;
+/// The methods [`Router::any`] registers.
+const ANY: [Method; 7] = [
+    Method::GET,
+    Method::HEAD,
+    Method::POST,
+    Method::PUT,
+    Method::PATCH,
+    Method::DELETE,
+    Method::OPTIONS,
+];
 
-/// Collects routes, resources, groups, and a root fallback for validation at startup.
+/// Registers routes. A route file is a function that receives a `Router`:
 ///
-/// Method registration returns a [`Route`] handle for naming and middleware.
-/// Groups inherit path and name prefixes and middleware. Merged routers retain
-/// their middleware scopes. When the application is built, the router binds
-/// every controller and middleware to the worker's
-/// [`crate::services::Services`], checks that the services each one declares
-/// are registered, and compiles an immutable [`RoutingTable`].
-/// Router middleware covers its entire scope, regardless of when routes are
-/// registered. At the root it also wraps fallbacks, misses, and routing errors.
-/// Controllers and middleware need not be `Send` or `Sync`. Each worker builds
-/// its own router, so routes are registered in `Provider::routes` or the
-/// application's `with_routes`.
+/// ```rust
+/// use kavi::{controller, routing::Router};
+/// use kavi::http::Request;
 ///
-/// Patterns support: `/users/{id}`, `/{file}.json`, and
-/// `/files/{*rest}`. Literal braces are escaped as `{{` and `}}`. Recognition
-/// uses the requested method first, then radix static/parameter/catch-all
-/// specificity within that method. Constrained captures precede unconstrained
-/// candidates of the same shape; equal candidates use registration order.
-/// Unicode literals are encoded in both declaration styles. [`TypedPath`] supports
-/// typed registration without changing the controller's request contract.
+/// #[controller]
+/// async fn home(_request: &mut Request) -> &'static str {
+///     "Welcome"
+/// }
+///
+/// #[controller]
+/// async fn show_user(_request: &mut Request) -> &'static str {
+///     "A user"
+/// }
+///
+/// #[controller]
+/// async fn dashboard(_request: &mut Request) -> &'static str {
+///     "Dashboard"
+/// }
+///
+/// pub fn routes(route: &mut Router) {
+///     route.get("/", home);
+///     route.get("/users/{user}", show_user).where_number("user");
+///
+///     route.prefix("/admin").group(|route| {
+///         route.get("/", dashboard);
+///     });
+/// }
+/// ```
+///
+/// A route's controller identifies it, so `url::route(show_user, 1)` links to
+/// it. Groups, started with [`Self::prefix`], [`Self::domain`],
+/// [`Self::middleware`], and the other group methods, pass their settings to
+/// the routes registered in their closure.
+///
+/// Patterns capture segments (`/users/{id}`), parts of segments
+/// (`/{file}.json`), and the rest of the path (`/files/{*rest}`). Trailing
+/// segments may be optional (`/archive/{year?}/{month?}`), and a capture may
+/// name the model field it identifies a model by (`/posts/{post:slug}`).
+/// Literal braces are escaped as `{{` and `}}`, and Unicode literals are
+/// encoded. Trailing slashes are not significant, in declarations or requests.
+///
+/// Recognition tries routes with a matching domain first, then routes without
+/// one. Within them it uses the requested method, then radix
+/// static/parameter/catch-all specificity. Constrained captures precede
+/// unconstrained candidates of the same shape; equal candidates use
+/// registration order. A GET route also answers HEAD. A path whose routes
+/// don't handle the method gets a `405` with an `Allow` header, and an
+/// `OPTIONS` request to it gets a `204` with that header. A GET or HEAD
+/// request that matches no route reaches the [`fallback`](Self::fallback) for
+/// the longest matching prefix, or else gets a `404`.
+///
+/// The application builds every worker's router and compiles it against the
+/// worker's services, checking that the services each controller and
+/// middleware declares are registered. Patterns, constraints, and matchers are
+/// compiled once per process and shared by every worker. A failed build lists
+/// every problem with its source location. Controllers and middleware need not
+/// be `Send` or `Sync`.
+#[derive(Default)]
 #[must_use]
 pub struct Router {
-    scope: Scope,
-}
-
-#[derive(Default)]
-struct Scope {
     declarations: Vec<Declaration>,
-    middleware: Vec<MiddlewareFactory>,
 }
 
 enum Declaration {
     Route(RouteDeclaration),
-    Group(Group, Scope, &'static Location<'static>),
-    Resource(Resource, Scope, &'static Location<'static>),
-    Merge(Scope),
-    Fallback(ControllerFactory, &'static Location<'static>),
-}
-
-impl Default for Router {
-    #[inline]
-    fn default() -> Self {
-        Self::new()
-    }
+    Group(GroupSettings, Vec<Declaration>, &'static Location<'static>),
+    Resource(ResourceDeclaration),
 }
 
 impl Router {
     /// Creates empty route declarations.
     #[inline]
     pub fn new() -> Self {
-        Self {
-            scope: Scope::default(),
-        }
+        Self::default()
     }
 
-    /// Compiles declarations whose controllers and middleware need no services.
-    ///
-    /// An application compiles its routers itself, against its services. Use
-    /// this for a standalone routing table, such as one that only generates URLs.
-    ///
-    /// # Errors
-    /// Returns [`BuildError`] for invalid or conflicting declarations, and
-    /// [`BuildError::MissingServices`] when any handler declares a service.
-    #[inline]
-    pub fn build(self) -> Result<RoutingTable, BuildError> {
-        self.compile(&Rc::new(Services::empty()), Vec::new())
-    }
-
-    /// Adds middleware to this router's whole scope in registration order.
-    ///
-    /// At the root, middleware wraps every outcome, including the fallback and
-    /// routing errors, before group, merged-router, and route middleware. Within a
-    /// group closure, it wraps selected routes before nested scopes and route
-    /// middleware. A merged router's middleware covers its imported endpoints,
-    /// including its fallback, without wrapping siblings or general routing errors.
-    /// It applies to routes registered before or after this call. All chains are
-    /// compiled when the application is built.
+    /// Registers a controller for `GET` requests, which also answers `HEAD`.
     #[track_caller]
-    pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
-        self.scope.middleware.extend(middleware.into_group().into_entries());
-        self
+    pub fn get<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::GET], path, controller)
     }
 
-    /// Registers a controller for an exact, case-sensitive HTTP method.
-    ///
-    /// Extension methods are supported. Invalid declarations fail at build time.
+    /// Registers a controller for `POST` requests.
     #[track_caller]
-    pub fn on<C: Controller>(&mut self, method: Method, path: impl Into<String>, controller: C) -> Route<'_> {
-        self.methods([method], path, controller)
+    pub fn post<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::POST], path, controller)
     }
 
-    /// Registers several methods against one owned controller and middleware chain.
-    ///
-    /// An empty list, repeated methods, or duplicate registrations fail at build time.
+    /// Registers a controller for `PUT` requests.
     #[track_caller]
-    pub fn methods<C: Controller>(
+    pub fn put<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::PUT], path, controller)
+    }
+
+    /// Registers a controller for `PATCH` requests.
+    #[track_caller]
+    pub fn patch<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::PATCH], path, controller)
+    }
+
+    /// Registers a controller for `DELETE` requests.
+    #[track_caller]
+    pub fn delete<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::DELETE], path, controller)
+    }
+
+    /// Registers a controller for `OPTIONS` requests, replacing the automatic answer.
+    #[track_caller]
+    pub fn options<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on([Method::OPTIONS], path, controller)
+    }
+
+    /// Registers a controller for `GET`, `HEAD`, `POST`, `PUT`, `PATCH`,
+    /// `DELETE`, and `OPTIONS` requests.
+    #[track_caller]
+    pub fn any<C: Controller>(&mut self, path: &str, controller: C) -> Route<'_> {
+        self.on(ANY, path, controller)
+    }
+
+    /// Registers a controller for the given methods, which may be extension
+    /// methods. Matching is exact and case-sensitive.
+    ///
+    /// An empty list or a repeated method fails when the routes are built.
+    #[track_caller]
+    pub fn on<C: Controller>(
         &mut self,
         methods: impl IntoIterator<Item = Method>,
-        path: impl Into<String>,
+        path: &str,
         controller: C,
     ) -> Route<'_> {
-        self.register(methods, DeclarationPattern::Text(path.into()), controller)
+        self.push_route(RouteDeclaration {
+            path: path.to_owned(),
+            methods: methods.into_iter().collect(),
+            controller: defer_controller(controller),
+            params: <C::Params as ParamsKind>::fields(),
+            target: Target::Controller,
+            fallback: false,
+            constraints: Vec::new(),
+            middleware: Vec::new(),
+            scoped_bindings: None,
+            location: Location::caller(),
+        })
+    }
+
+    /// Redirects one path to another with a `302 Found`, for any method.
+    ///
+    /// The redirect fills each parameter the destination names with the
+    /// request's value for it, wherever it appears, and percent-encodes each
+    /// value. A wildcard such as `{*path}` keeps its slashes. In an absolute
+    /// destination, only the path, query string, and fragment take parameters.
+    ///
+    /// ```rust
+    /// use kavi::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.redirect("/articles/{post}", "/posts/{post}.html");
+    ///     route.redirect("/tags/{tag}", "/search?tag={tag}");
+    ///     route.redirect("/old/{page?}", "/posts/{page?}");
+    /// }
+    /// ```
+    ///
+    /// Write a parameter that's optional in the route as `{name?}` in the
+    /// destination too. When the request leaves it out, a placeholder that is
+    /// a whole segment is dropped with its slash, so `/old` redirects to
+    /// `/posts`; elsewhere it becomes empty. The application fails to start if
+    /// the destination names a parameter the route doesn't have, writes an
+    /// optional parameter without `?` or a required one with it, or has path
+    /// text after a segment that may be left out.
+    #[track_caller]
+    pub fn redirect(&mut self, from: &str, to: &str) -> Route<'_> {
+        self.redirect_with(from, to, StatusCode::FOUND)
+    }
+
+    /// Redirects one path to another with a `301 Moved Permanently`, as
+    /// [`Self::redirect`] does.
+    #[track_caller]
+    pub fn permanent_redirect(&mut self, from: &str, to: &str) -> Route<'_> {
+        self.redirect_with(from, to, StatusCode::MOVED_PERMANENTLY)
     }
 
     #[track_caller]
-    fn register(
-        &mut self,
-        methods: impl IntoIterator<Item = Method>,
-        pattern: DeclarationPattern,
-        controller: impl Controller,
-    ) -> Route<'_> {
-        self.scope.declarations.push(Declaration::Route(RouteDeclaration {
-            pattern,
+    fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> Route<'_> {
+        self.push_route(RouteDeclaration {
+            path: from.to_owned(),
+            methods: ANY.to_vec(),
+            controller: defer_controller(RedirectTo::new(to, status)),
+            params: ParamFields::Untyped,
+            target: Target::Redirect {
+                to: to.to_owned(),
+                status,
+            },
+            fallback: false,
             constraints: Vec::new(),
-            methods: methods.into_iter().collect(),
-            controller: defer_controller(controller),
             middleware: Vec::new(),
-            name: None,
+            scoped_bindings: None,
             location: Location::caller(),
-        }));
-        let Some(Declaration::Route(declaration)) = self.scope.declarations.last_mut() else {
+        })
+    }
+
+    /// Handles `GET` and `HEAD` requests that match no route, instead of
+    /// responding with a `404`.
+    ///
+    /// In a group with a prefix or domain, the fallback handles the paths
+    /// under that prefix on that domain; the longest matching prefix wins. A
+    /// later fallback for the same domain and prefix replaces an earlier one,
+    /// so an application's fallback takes the place of a package's.
+    ///
+    /// Any other method that matches no route gets a `404` without running the
+    /// fallback or its middleware, so a form posted to a missing page isn't
+    /// refused by middleware meant for pages. Like other routes, a fallback
+    /// can add middleware or opt out of it. A fallback has no URL of its own.
+    #[track_caller]
+    pub fn fallback<C: Controller>(&mut self, controller: C) -> Route<'_> {
+        self.push_route(RouteDeclaration {
+            path: String::new(),
+            methods: vec![Method::GET, Method::HEAD],
+            controller: defer_controller(controller),
+            params: ParamFields::Untyped,
+            target: Target::Controller,
+            fallback: true,
+            constraints: Vec::new(),
+            middleware: Vec::new(),
+            scoped_bindings: None,
+            location: Location::caller(),
+        })
+    }
+
+    /// Registers a [`Resource`]'s routes under its name, such as `photos`, or
+    /// `photos.comments` for the comments on a photo.
+    ///
+    /// Each action the resource handles gets its conventional route. The
+    /// routes are registered when the returned [`ResourceRoutes`] drops, at the
+    /// end of the statement, so its settings can be chained. The
+    /// [`super::resource!`] macro calls this method with a module's
+    /// controllers.
+    #[track_caller]
+    pub fn resource(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
+        ResourceRoutes::new(self, name, resource, Location::caller())
+    }
+
+    /// Starts a group of routes whose paths share a prefix.
+    pub fn prefix(&mut self, prefix: &str) -> RouteGroup<'_> {
+        RouteGroup::new(self).prefix(prefix)
+    }
+
+    /// Starts a group of routes on a host, as [`RouteGroup::domain`] describes.
+    pub fn domain(&mut self, domain: &str) -> RouteGroup<'_> {
+        RouteGroup::new(self).domain(domain)
+    }
+
+    /// Starts a group of routes that share middleware.
+    #[track_caller]
+    pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> RouteGroup<'_> {
+        RouteGroup::new(self).middleware(middleware)
+    }
+
+    /// Starts a group of routes that opt out of middleware of type `M`, as
+    /// [`RouteGroup::without_middleware`] describes.
+    pub fn without_middleware<M: Middleware>(&mut self) -> RouteGroup<'_> {
+        RouteGroup::new(self).without_middleware::<M>()
+    }
+
+    /// Starts a group of routes that scope every nested model binding to its
+    /// parent, as [`RouteGroup::scope_bindings`] describes.
+    pub fn scope_bindings(&mut self) -> RouteGroup<'_> {
+        RouteGroup::new(self).scope_bindings()
+    }
+
+    /// Starts a group of routes that bind models without scoping them to their
+    /// parents, as [`RouteGroup::without_scoped_bindings`] describes.
+    pub fn without_scoped_bindings(&mut self) -> RouteGroup<'_> {
+        RouteGroup::new(self).without_scoped_bindings()
+    }
+
+    /// Groups routes that share only the settings of the enclosing group.
+    ///
+    /// A route file is a closure, so `route.group(admin::routes)` registers one.
+    #[track_caller]
+    pub fn group(&mut self, routes: impl FnOnce(&mut Self)) {
+        RouteGroup::new(self).group(routes);
+    }
+
+    pub(super) fn push_route(&mut self, declaration: RouteDeclaration) -> Route<'_> {
+        self.declarations.push(Declaration::Route(declaration));
+        let Some(Declaration::Route(declaration)) = self.declarations.last_mut() else {
             unreachable!("the declaration just appended is a route");
         };
         Route { declaration }
     }
 
-    /// Registers an exact HTTP method using a typed path's declared pattern.
-    ///
-    /// The controller still takes one mutable request reference. Extract the path
-    /// value inside the controller through [`crate::http::RequestExt::extract_head`].
-    #[track_caller]
-    pub fn typed_on<P: TypedPath>(&mut self, method: Method, controller: impl Controller) -> Route<'_> {
-        self.typed_methods::<P>([method], controller)
+    pub(super) fn push_group(&mut self, settings: GroupSettings, router: Self, location: &'static Location<'static>) {
+        self.declarations
+            .push(Declaration::Group(settings, router.declarations, location));
     }
 
-    /// Registers several methods using one typed path and owned controller.
-    ///
-    /// Group prefixes apply during compilation. URL generation from `P` remains
-    /// independent and requires an explicit prefix for mounted paths.
-    #[track_caller]
-    pub fn typed_methods<P: TypedPath>(
-        &mut self,
-        methods: impl IntoIterator<Item = Method>,
-        controller: impl Controller,
-    ) -> Route<'_> {
-        self.register(methods, DeclarationPattern::Typed(P::pattern().clone()), controller)
+    pub(super) fn push_resource(&mut self, resource: ResourceDeclaration) {
+        self.declarations.push(Declaration::Resource(resource));
     }
 
-    /// Registers routes in a group with inherited path, name, and middleware configuration.
+    /// Binds every handler to the worker's services and compiles the declarations.
     ///
-    /// The closure runs immediately. Group configuration applies to every route
-    /// within it. A child `/` denotes the group base without a trailing slash.
-    /// A single slash joins each boundary; other slashes remain significant.
-    /// Register middleware on the child router inside the closure.
-    #[track_caller]
-    pub fn group(&mut self, group: Group, configure: impl FnOnce(&mut Self)) -> &mut Self {
-        let mut router = Self::new();
-        configure(&mut router);
-        self.scope
-            .declarations
-            .push(Declaration::Group(group, router.scope, Location::caller()));
-        self
-    }
-
-    /// Registers selected resource actions in their own scope.
-    ///
-    /// The closure runs immediately. Actions become ordinary named routes with
-    /// inherited group prefixes, constraints, and middleware. Only supplied
-    /// handlers are registered. Resource middleware covers selected actions,
-    /// including implicit HEAD, without wrapping misses or routing errors.
-    /// Configuration and route conflicts are validated when the router is built.
-    /// Each action's registration location is preserved for diagnostics.
-    #[track_caller]
-    pub fn resource(&mut self, resource: Resource, configure: impl FnOnce(&mut ResourceRoutes<'_>)) -> &mut Self {
-        let mut router = Self::new();
-        configure(&mut ResourceRoutes::from_router(&mut router, &resource));
-        self.scope
-            .declarations
-            .push(Declaration::Resource(resource, router.scope, Location::caller()));
-        self
-    }
-
-    /// Imports another router's declarations while preserving its middleware scope.
-    ///
-    /// Declaration order is preserved. Parent prefixes, constraints, and middleware
-    /// apply to imported routes. Imported middleware wraps only those endpoints,
-    /// including an imported root fallback, and runs after parent middleware.
-    /// Both routers bind to the same worker's services when built. Merging a fallback into a group or registering multiple root
-    /// fallbacks fails at build time. General routing errors use only the outer
-    /// router's middleware.
-    pub fn merge(&mut self, other: Self) -> &mut Self {
-        self.scope.declarations.push(Declaration::Merge(other.scope));
-        self
-    }
-
-    /// Registers an unnamed root fallback for paths unmatched by every method.
-    ///
-    /// It runs through table middleware, including for non-path request targets.
-    /// It does not handle unsupported methods, malformed captures, or controller errors.
-    /// Multiple fallbacks or a fallback within a group fail at build time.
-    #[track_caller]
-    pub fn fallback<C: Controller>(&mut self, controller: C) -> &mut Self {
-        self.scope
-            .declarations
-            .push(Declaration::Fallback(defer_controller(controller), Location::caller()));
-        self
-    }
-
-    /// Binds every handler to the worker's services and compiles validated routing declarations.
-    ///
-    /// Every controller and middleware, including those in groups, merged
-    /// scopes, and the fallback, resolves its declared services to keys in
-    /// `services`. Missing services are collected across the whole router.
-    ///
-    /// GET supplies implicit HEAD, with explicit HEAD preferred for the same
-    /// shape. Names are globally unique, including on identical paths.
-    /// Structurally equivalent patterns may use different capture names and
-    /// constraints. Identical selection conditions conflict within one method.
+    /// `defaults` are exclusive application middleware placed at the outer
+    /// edge of every route and fallback chain, and around routing rejections,
+    /// where a closer instance replaces them. Pattern compilation goes through
+    /// `cache`, which shares it with other workers declaring the same routes.
     ///
     /// # Errors
-    /// Returns [`BuildError`] for invalid or conflicting declarations, with their
-    /// registration locations, and [`BuildError::MissingServices`] listing every
-    /// handler whose services aren't registered. A failed build consumes all
-    /// declarations and does not expose a partially compiled table.
+    /// Returns a [`BuildError`] listing every invalid or conflicting
+    /// declaration, with its registration location, and every handler whose
+    /// services aren't registered. A failed build does not expose a partially
+    /// compiled table.
     pub(crate) fn compile(
         self,
         services: &Rc<Services>,
         defaults: Vec<MiddlewareFactory>,
+        cache: &RouteCache,
     ) -> Result<RoutingTable, BuildError> {
         let mut compiler = Compiler {
             services,
-            routes: Vec::new(),
-            endpoints: Vec::new(),
-            names: HashMap::new(),
-            handlers: HashMap::new(),
             chains: Chains::default(),
-            fallback: None,
+            routes: Vec::new(),
+            fallbacks: Vec::new(),
             missing: Vec::new(),
+            problems: Vec::new(),
         };
-        let defaults = compiler.inherit(&[], defaults);
-        let table_chain = compiler.inherit(&defaults, self.scope.middleware);
+        let mut table_chain = Vec::new();
+        compiler
+            .chains
+            .extend(&mut table_chain, defaults, services, &mut compiler.missing);
         compiler.compile(
-            self.scope.declarations,
-            &Pattern::parse("/").expect("static root pattern"),
-            "",
-            &table_chain,
-            true,
-        )?;
-        if !compiler.missing.is_empty() {
-            return Err(BuildError::MissingServices(compiler.missing));
-        }
+            self.declarations,
+            &Inherited {
+                prefix: "/",
+                domain: None,
+                captures: &[],
+                constraints: &[],
+                chain: &table_chain,
+                scoped_bindings: ScopedBindings::default(),
+            },
+        );
 
-        let paths = compile_methods(&compiler.routes)?;
-
+        let Compiler {
+            chains,
+            routes,
+            fallbacks,
+            missing,
+            mut problems,
+            ..
+        } = compiler;
+        let (specs, endpoints): (Vec<_>, Vec<_>) = routes.into_iter().unzip();
+        let (fallback_specs, fallback_endpoints): (Vec<_>, Vec<_>) = fallbacks.into_iter().unzip();
+        let paths = cache.compile(specs, fallback_specs);
+        problems.extend(missing.into_iter().map(RouteProblem::MissingService));
+        let paths = match paths {
+            Ok(paths) if problems.is_empty() => paths,
+            compiled => {
+                if let Err(more) = compiled {
+                    problems.extend(more);
+                }
+                return Err(BuildError::from_problems(problems).expect("a failed build has problems"));
+            }
+        };
+        // Every handler bound, or its missing services would be problems.
+        let bound = |endpoints: Vec<Option<Endpoint>>| -> Box<[Endpoint]> {
+            endpoints
+                .into_iter()
+                .map(|endpoint| endpoint.expect("a build without problems binds every handler"))
+                .collect()
+        };
         Ok(RoutingTable {
             paths,
-            names: compiler.names,
-            handlers: compiler.handlers,
-            routes: compiler.routes,
-            endpoints: compiler.endpoints,
-            middleware: compiler.chains.into_middleware(),
-            table_chain,
-            fallback: compiler.fallback.map(|(endpoint, _)| endpoint),
+            endpoints: bound(endpoints),
+            fallbacks: bound(fallback_endpoints),
+            middleware: chains.into_middleware().into_boxed_slice(),
+            table_chain: table_chain.into_boxed_slice(),
         })
     }
 }
 
-macro_rules! methods {
-    ($($name:ident, $typed:ident => $method:ident),+ $(,)?) => {$(
-        impl Router {
-            #[doc = concat!("Registers a controller for `", stringify!($method), "` requests.")]
-            #[track_caller]
-            pub fn $name<C: Controller>(&mut self, path: impl Into<String>, controller: C) -> Route<'_> {
-                self.on(Method::$method, path, controller)
-            }
-
-            #[doc = concat!("Registers a controller for `", stringify!($method), "` using a typed path's pattern.")]
-            #[track_caller]
-            pub fn $typed<P: TypedPath>(&mut self, controller: impl Controller) -> Route<'_> {
-                self.typed_on::<P>(Method::$method, controller)
-            }
-        }
-    )+};
+/// What a scope passes down to its declarations.
+#[derive(Clone, Copy)]
+pub(super) struct Inherited<'a> {
+    /// The joined group prefixes.
+    pub(super) prefix: &'a str,
+    pub(super) domain: Option<&'a str>,
+    /// The capture names of the prefix and domain.
+    pub(super) captures: &'a [String],
+    pub(super) constraints: &'a [ConstraintSpec],
+    /// The middleware chain wrapping the scope.
+    pub(super) chain: &'a [usize],
+    pub(super) scoped_bindings: ScopedBindings,
 }
 
-methods! {
-    get, typed_get => GET,
-    post, typed_post => POST,
-    put, typed_put => PUT,
-    patch, typed_patch => PATCH,
-    delete, typed_delete => DELETE,
-    head, typed_head => HEAD,
-    options, typed_options => OPTIONS,
-    connect, typed_connect => CONNECT,
-    trace, typed_trace => TRACE,
-}
-
-struct Compiler<'s> {
+/// Walks one worker's declarations, binding handlers and describing routes.
+pub(super) struct Compiler<'s> {
     services: &'s Rc<Services>,
-    routes: Vec<RouteInfo>,
-    endpoints: Vec<Endpoint>,
-    names: HashMap<String, usize>,
-    /// The routes each controller type is registered on, in registration order.
-    handlers: HashMap<TypeId, Vec<usize>>,
     chains: Chains,
-    fallback: Option<(Endpoint, &'static Location<'static>)>,
+    routes: Vec<(RouteSpec, Option<Endpoint>)>,
+    fallbacks: Vec<(FallbackSpec, Option<Endpoint>)>,
     /// Services that bound handlers declare but nothing registers.
     missing: Vec<MissingService>,
+    problems: Vec<RouteProblem>,
 }
 
 impl Compiler<'_> {
-    fn compile(
-        &mut self,
-        declarations: Vec<Declaration>,
-        prefix: &Pattern,
-        name_prefix: &str,
-        inherited: &[usize],
-        root: bool,
-    ) -> Result<(), BuildError> {
+    fn compile(&mut self, declarations: Vec<Declaration>, scope: &Inherited<'_>) {
         for declaration in declarations {
             match declaration {
-                Declaration::Route(route) => {
-                    let mut pattern = match route.pattern {
-                        DeclarationPattern::Text(path) => {
-                            Pattern::parse(&path).map_err(|source| BuildError::Pattern {
-                                path,
-                                location: route.location,
-                                source,
-                            })?
-                        }
-                        DeclarationPattern::Typed(pattern) => pattern,
-                    };
-                    pattern.prepend(prefix).map_err(|source| BuildError::Pattern {
-                        path: format!("{} + {}", prefix.as_str(), pattern.as_str()),
-                        location: route.location,
-                        source,
-                    })?;
-                    for (name, regex) in route.constraints {
-                        pattern
-                            .set_constraint(&name, &regex)
-                            .map_err(|source| BuildError::Pattern {
-                                path: pattern.as_str().to_owned(),
-                                location: route.location,
-                                source,
-                            })?;
-                    }
-                    if route.methods.is_empty() {
-                        return Err(BuildError::EmptyRoute {
-                            path: pattern.as_str().to_owned(),
-                            location: route.location,
-                        });
-                    }
-
-                    for (i, method) in route.methods.iter().enumerate() {
-                        if route.methods[..i].contains(method) {
-                            return Err(BuildError::DuplicateMethod {
-                                path: pattern.as_str().to_owned(),
-                                method: method.clone(),
-                                first: route.location,
-                                second: route.location,
-                            });
-                        }
-                    }
-
-                    let name = route.name.map(|name| format!("{name_prefix}{name}"));
-                    if let Some(name) = &name {
-                        if name.is_empty() {
-                            return Err(BuildError::EmptyName {
-                                path: pattern.as_str().to_owned(),
-                                location: route.location,
-                            });
-                        }
-                        if let Some(&id) = self.names.get(name) {
-                            return Err(BuildError::DuplicateName {
-                                name: name.clone(),
-                                first: self.routes[id].location,
-                                second: route.location,
-                            });
-                        }
-                        self.names.insert(name.clone(), self.routes.len());
-                    }
-
-                    let chain = self.inherit(inherited, route.middleware);
-
-                    self.handlers
-                        .entry(route.controller.type_id())
-                        .or_default()
-                        .push(self.routes.len());
-                    self.routes.push(RouteInfo {
-                        pattern,
-                        methods: route.methods,
-                        name,
-                        location: route.location,
-                    });
-
-                    // An unbound controller is recorded as missing; the build
-                    // fails before the table is exposed.
-                    if let Some(controller) = route.controller.bind(self.services, &mut self.missing) {
-                        self.endpoints.push(Endpoint { controller, chain });
-                    }
+                Declaration::Route(route) => self.route(route, scope),
+                Declaration::Group(settings, declarations, location) => {
+                    self.group(settings, declarations, location, scope);
                 }
-                Declaration::Group(group, scope, location) => {
-                    let mut group_prefix = Pattern::parse(&group.prefix).map_err(|source| BuildError::Pattern {
-                        path: group.prefix,
-                        location,
-                        source,
-                    })?;
-                    group_prefix.prepend(prefix).map_err(|source| BuildError::Pattern {
-                        path: format!("{} + {}", prefix.as_str(), group_prefix.as_str()),
-                        location,
-                        source,
-                    })?;
-                    if group_prefix.has_catch_all() {
-                        return Err(BuildError::CatchAllPrefix {
-                            path: group_prefix.as_str().to_owned(),
-                            location,
-                        });
-                    }
-                    for (name, regex) in group.constraints {
-                        group_prefix
-                            .set_constraint(&name, &regex)
-                            .map_err(|source| BuildError::Pattern {
-                                path: group_prefix.as_str().to_owned(),
-                                location,
-                                source,
-                            })?;
-                    }
-                    let name_prefix = format!("{name_prefix}{}", group.name_prefix);
-                    let chain = self.inherit(inherited, scope.middleware);
-                    self.compile(scope.declarations, &group_prefix, &name_prefix, &chain, false)?;
-                }
-                Declaration::Resource(resource, scope, location) => {
-                    let group = resource.into_group(location)?;
-                    self.compile(
-                        vec![Declaration::Group(group, scope, location)],
-                        prefix,
-                        name_prefix,
-                        inherited,
-                        root,
-                    )?;
-                }
-                Declaration::Merge(scope) => {
-                    let chain = self.inherit(inherited, scope.middleware);
-                    self.compile(scope.declarations, prefix, name_prefix, &chain, root)?;
-                }
-                Declaration::Fallback(controller, location) => {
-                    if !root {
-                        return Err(BuildError::NestedFallback { location });
-                    }
-                    if let Some((_, first)) = &self.fallback {
-                        return Err(BuildError::DuplicateFallback {
-                            first,
-                            second: location,
-                        });
-                    }
-                    if let Some(controller) = controller.bind(self.services, &mut self.missing) {
-                        self.fallback = Some((
-                            Endpoint {
-                                controller,
-                                chain: inherited.to_vec(),
-                            },
-                            location,
-                        ));
-                    }
-                }
+                Declaration::Resource(resource) => resource.compile(self, scope),
             }
         }
-        Ok(())
     }
 
-    /// Extends an outer chain with a scope's middleware.
-    fn inherit(&mut self, inherited: &[usize], middleware: Vec<MiddlewareFactory>) -> Vec<usize> {
-        let mut chain = Vec::with_capacity(inherited.len() + middleware.len());
-        chain.extend_from_slice(inherited);
-        self.chains
-            .extend(&mut chain, middleware, self.services, &mut self.missing);
-        chain
+    fn route(&mut self, mut route: RouteDeclaration, scope: &Inherited<'_>) {
+        let mut chain = scope.chain.to_vec();
+        self.apply(&mut chain, std::mem::take(&mut route.middleware));
+        self.add_route(route, chain, scope);
     }
-}
 
-fn compile_methods(routes: &[RouteInfo]) -> Result<HashMap<Method, Matcher>, BuildError> {
-    let tokens: Vec<_> = routes.iter().map(|route| route.pattern.tokens()).collect();
-    let mut methods = HashMap::<Method, Vec<Candidate>>::new();
-    for (id, route) in routes.iter().enumerate() {
-        for method in &route.methods {
-            methods
-                .entry(method.clone())
-                .or_default()
-                .push(Candidate { id, implicit: false });
+    /// Describes a route whose middleware chain is complete, and binds its controller.
+    pub(super) fn add_route(&mut self, route: RouteDeclaration, chain: Vec<usize>, scope: &Inherited<'_>) {
+        let mut constraints = scope.constraints.to_vec();
+        for constraint in route.constraints {
+            set_constraint(&mut constraints, constraint);
         }
-        if route.methods.contains(&Method::GET) && !route.methods.contains(&Method::HEAD) {
-            methods
-                .entry(Method::HEAD)
-                .or_default()
-                .push(Candidate { id, implicit: true });
+        let middleware = self.chains.names(&chain);
+        let (handler, handler_name) = (route.controller.type_id(), route.controller.name());
+        let endpoint = route
+            .controller
+            .bind(self.services, &mut self.missing)
+            .map(|controller| Endpoint {
+                controller,
+                chain: chain.into_boxed_slice(),
+            });
+        let domain = scope.domain.map(str::to_owned);
+        if route.fallback {
+            let spec = FallbackSpec {
+                prefix: join(scope.prefix, &route.path),
+                domain,
+                constraints,
+                handler_name,
+                middleware,
+                location: route.location,
+            };
+            // A later fallback for the same domain and prefix replaces an earlier one.
+            match self
+                .fallbacks
+                .iter_mut()
+                .find(|(prior, _)| prior.domain == spec.domain && prior.prefix == spec.prefix)
+            {
+                Some(prior) => *prior = (spec, endpoint),
+                None => self.fallbacks.push((spec, endpoint)),
+            }
+            return;
         }
+        let spec = RouteSpec {
+            path: join(scope.prefix, &route.path),
+            domain,
+            constraints,
+            methods: route.methods,
+            handler,
+            handler_name,
+            target: route.target,
+            params: route.params,
+            middleware,
+            scoped_bindings: route.scoped_bindings.unwrap_or(scope.scoped_bindings),
+            location: route.location,
+        };
+        self.routes.push((spec, endpoint));
     }
-    let mut methods: Vec<_> = methods.into_iter().collect();
-    methods.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
-    let mut indexes = HashMap::new();
-    for (method, candidates) in methods {
-        let mut paths = MatcherBuilder::default();
-        for candidate in candidates {
-            let route = &routes[candidate.id];
-            if let Err(error) = paths.insert(&tokens[candidate.id], candidate, routes) {
-                let (id, duplicate) = match error {
-                    InsertError::Conflict(id) => (id, false),
-                    InsertError::Duplicate(id) => (id, true),
-                };
-                let path = route.path().to_owned();
-                let first = routes[id].location;
-                let second = route.location;
-                return Err(if duplicate {
-                    BuildError::DuplicateMethod {
-                        path,
-                        method,
-                        first,
-                        second,
-                    }
-                } else {
-                    BuildError::Conflict {
-                        path,
-                        method,
-                        first,
-                        second,
-                    }
+
+    fn group(
+        &mut self,
+        settings: GroupSettings,
+        declarations: Vec<Declaration>,
+        location: &'static Location<'static>,
+        scope: &Inherited<'_>,
+    ) {
+        let prefix = join(scope.prefix, &settings.prefix);
+        let domain = settings.domain.as_deref().or(scope.domain);
+        let Some(captures) = self.group_captures(&prefix, domain, location) else {
+            return;
+        };
+        let mut constraints = scope.constraints.to_vec();
+        for constraint in settings.constraints {
+            if captures.contains(&constraint.name) {
+                set_constraint(&mut constraints, constraint);
+            } else {
+                self.problems.push(RouteProblem::Pattern {
+                    path: prefix.clone(),
+                    location: constraint.location,
+                    source: PatternError::UnknownCapture { name: constraint.name },
                 });
             }
         }
-        indexes.insert(method, paths.finish(routes));
+        let mut chain = scope.chain.to_vec();
+        self.apply(&mut chain, settings.middleware);
+        self.compile(
+            declarations,
+            &Inherited {
+                prefix: &prefix,
+                domain,
+                captures: &captures,
+                constraints: &constraints,
+                chain: &chain,
+                scoped_bindings: settings.scoped_bindings.unwrap_or(scope.scoped_bindings),
+            },
+        );
     }
-    Ok(indexes)
+
+    /// Validates a group's prefix and domain once, so their problems are
+    /// reported at the group rather than at each of its routes, and returns
+    /// their capture names.
+    fn group_captures(
+        &mut self,
+        prefix: &str,
+        domain: Option<&str>,
+        location: &'static Location<'static>,
+    ) -> Option<Vec<String>> {
+        let pattern = Pattern::parse(prefix)
+            .map_err(|source| RouteProblem::Pattern {
+                path: prefix.to_owned(),
+                location,
+                source,
+            })
+            .and_then(|pattern| {
+                if pattern.has_catch_all() || pattern.has_optional() {
+                    Err(RouteProblem::TerminalPrefix {
+                        path: prefix.to_owned(),
+                        location,
+                    })
+                } else {
+                    Ok(pattern)
+                }
+            });
+        let domain = domain.map(|text| {
+            Domain::parse(text).map_err(|source| RouteProblem::Pattern {
+                path: text.to_owned(),
+                location,
+                source,
+            })
+        });
+        match (pattern, domain.transpose()) {
+            (Ok(pattern), Ok(domain)) => Some(
+                domain
+                    .iter()
+                    .flat_map(Domain::capture_names)
+                    .chain(pattern.capture_names())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            (pattern, domain) => {
+                // An inherited domain was validated by the group that declared
+                // it, whose routes aren't compiled when it is invalid.
+                self.problems.extend(pattern.err().into_iter().chain(domain.err()));
+                None
+            }
+        }
+    }
+
+    /// Applies a scope's middleware steps to a chain, in declaration order.
+    pub(super) fn apply(&mut self, chain: &mut Vec<usize>, middleware: Vec<MiddlewareOp>) {
+        for step in middleware {
+            match step {
+                MiddlewareOp::Add(factories) => {
+                    self.chains.extend(chain, factories, self.services, &mut self.missing);
+                }
+                MiddlewareOp::Without(type_id) => self.chains.exclude(chain, type_id),
+            }
+        }
+    }
+
+    /// Binds middleware shared by several routes, returning their indexes.
+    pub(super) fn bind(&mut self, factories: Vec<MiddlewareFactory>) -> Vec<usize> {
+        self.chains.bind(factories, self.services, &mut self.missing)
+    }
+
+    #[inline]
+    pub(super) fn chains(&self) -> &Chains {
+        &self.chains
+    }
+
+    #[inline]
+    pub(super) fn problem(&mut self, problem: RouteProblem) {
+        self.problems.push(problem);
+    }
 }

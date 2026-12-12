@@ -4,9 +4,60 @@
 //! without interpreting the input as JSON or form data. Callers provide decoded
 //! strings; this helper performs no URL decoding or HTTP-specific processing.
 
-use serde::de::{self, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use std::fmt;
 
-pub(crate) type Error = de::value::Error;
+use serde::de::{self, DeserializeSeed, Expected, IntoDeserializer, MapAccess, SeqAccess, Unexpected, Visitor};
+
+/// A deserialization failure, and whether a value or the shape was at fault.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct Error {
+    message: String,
+    kind: ErrorKind,
+}
+
+/// What a deserialization failure blames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErrorKind {
+    /// A value doesn't parse as the target type, such as `abc` for a `u64`.
+    Value,
+    /// The values don't fit the target type, such as a struct field without a
+    /// value, or two values for one scalar.
+    Shape,
+}
+
+impl Error {
+    fn value(message: impl fmt::Display) -> Self {
+        Self {
+            message: message.to_string(),
+            kind: ErrorKind::Value,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+}
+
+impl de::Error for Error {
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        Self {
+            message: message.to_string(),
+            kind: ErrorKind::Shape,
+        }
+    }
+
+    fn invalid_value(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::value(format_args!("invalid value: {unexpected}, expected {expected}"))
+    }
+
+    fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
+        Self::value(format_args!(
+            "unknown variant `{variant}`, expected one of {expected:?}"
+        ))
+    }
+}
 
 /// Deserializes one string with explicit conversions for scalar types.
 pub(crate) struct Scalar<'a>(pub(crate) &'a str);
@@ -14,7 +65,7 @@ pub(crate) struct Scalar<'a>(pub(crate) &'a str);
 macro_rules! number {
     ($($method:ident => $ty:ty, $visit:ident);* $(;)?) => {
         $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-            visitor.$visit(self.0.parse::<$ty>().map_err(de::Error::custom)?)
+            visitor.$visit(self.0.parse::<$ty>().map_err(Error::value)?)
         })*
     };
 }
@@ -46,7 +97,7 @@ impl<'de> de::Deserializer<'de> for Scalar<'de> {
         let mut chars = self.0.chars();
         match (chars.next(), chars.next()) {
             (Some(value), None) => visitor.visit_char(value),
-            _ => Err(de::Error::custom("expected one character")),
+            _ => Err(Error::value("expected one character")),
         }
     }
 

@@ -1,7 +1,4 @@
-use std::{
-    collections::HashSet,
-    fmt::{self, Write},
-};
+use std::{collections::HashSet, fmt::Write};
 
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
@@ -32,9 +29,21 @@ pub enum PatternError {
     /// Declarations must be absolute paths without a query or fragment.
     #[error("a route declaration must start with '/' and exclude query and fragment")]
     InvalidPath,
-    /// Braces do not delimit a well-formed, nonempty capture.
-    #[error("malformed capture or unmatched brace")]
+    /// Braces do not delimit a well-formed capture.
+    #[error("malformed capture or unmatched brace; write `{{{{` or `}}}}` for a literal brace")]
     InvalidCapture,
+    /// A capture name is empty or contains a reserved character.
+    #[error("invalid capture name {name:?}: names are nonempty and exclude '/', '*', ':', '?', and braces")]
+    InvalidName { name: String },
+    /// A capture's model field is not an identifier.
+    #[error("invalid field {field:?} in capture {name:?}: name the field to find the model by, as in `{{post:slug}}`")]
+    InvalidField { name: String, field: String },
+    /// A catch-all capture names a model field.
+    #[error("catch-all capture {name:?} cannot name a field")]
+    CatchAllField { name: String },
+    /// A catch-all capture is marked optional.
+    #[error("catch-all capture {name:?} cannot be optional")]
+    OptionalCatchAll { name: String },
     /// A capture name occurs more than once, including across groups.
     #[error("duplicate capture {name:?}")]
     DuplicateCapture { name: String },
@@ -44,6 +53,12 @@ pub enum PatternError {
     /// A catch-all must consume the final part of the path.
     #[error("a catch-all must be the final part of the path")]
     NonterminalCatchAll,
+    /// A domain is not a host name whose labels are literals or whole captures.
+    #[error("invalid domain {domain:?}: {reason}")]
+    InvalidDomain { domain: String, reason: &'static str },
+    /// An optional capture is not a whole segment at the end of the path.
+    #[error("optional capture {name:?} must be a whole segment, followed only by other optional segments")]
+    NonterminalOptional { name: String },
     /// A constraint references no capture in the pattern.
     #[error("unknown capture {name:?}")]
     UnknownCapture { name: String },
@@ -56,12 +71,17 @@ pub enum PatternError {
     },
 }
 
-/// A parsed route declaration that can generate URIs without a router.
+/// A route's compiled path pattern, as the route catalog describes it.
 ///
-/// Supports `/users/{id}`, `/images/{file}.png`, and `/files/{*rest}`.
+/// Supports `/users/{id}`, `/images/{file}.png`, `/files/{*rest}`, trailing
+/// optional segments such as `/archive/{year?}/{month?}`, and model fields such
+/// as `/posts/{post:slug}`. A capture's name is still `post`; the field tells
+/// route-model binding which column to look the model up by.
+///
 /// Escape literal braces with `{{` and `}}`. Unicode literals are encoded;
 /// existing valid percent escapes are preserved, including their case.
-/// Recognition compares encoded literal text without URI normalization.
+/// Trailing slashes are not significant: `/users/` declares `/users`, and
+/// requests are recognized with their trailing slashes removed.
 #[derive(Clone, Debug)]
 pub struct Pattern {
     text: String,
@@ -78,7 +98,9 @@ enum Part {
 #[derive(Clone, Debug)]
 pub(super) struct Capture {
     pub(super) name: String,
-    catch_all: bool,
+    pub(super) catch_all: bool,
+    pub(super) optional: bool,
+    pub(super) field: Option<String>,
     constraint: Option<Regex>,
     expression: Option<String>,
 }
@@ -92,19 +114,29 @@ pub(super) enum Token {
 }
 
 impl Token {
+    #[inline]
     pub(super) fn is_capture(self) -> bool {
         !matches!(self, Self::Byte(_))
     }
+}
+
+/// One path the matcher recognizes for a pattern: all of it, or the pattern
+/// without some of its trailing optional segments.
+pub(super) struct Variant {
+    pub(super) tokens: Vec<Token>,
+    /// How many of the pattern's captures this variant binds.
+    pub(super) arity: usize,
 }
 
 impl Pattern {
     /// Parses and encodes a declaration independently of any routing table.
     ///
     /// # Errors
-    /// Returns an error for invalid paths, malformed or duplicate captures,
-    /// multiple captures in one segment, or nonterminal catch-alls.
-    pub fn parse(declaration: &str) -> Result<Self, PatternError> {
-        if !declaration.starts_with('/') || declaration.contains(['?', '#']) {
+    /// Returns an error for invalid paths, malformed, misnamed, or duplicate
+    /// captures, multiple captures in one segment, nonterminal catch-alls, and
+    /// optional captures that are not trailing whole segments.
+    pub(super) fn parse(declaration: &str) -> Result<Self, PatternError> {
+        if !declaration.starts_with('/') || !markers_inside_captures(declaration) {
             return Err(PatternError::InvalidPath);
         }
         let mut raw = declaration.chars().peekable();
@@ -117,7 +149,13 @@ impl Pattern {
             Some((c, escaped))
         })
         .peekable();
-        let mut parts = Vec::new();
+
+        let mut pattern = Self {
+            text: String::new(),
+            parts: Vec::new(),
+            captures: Vec::new(),
+        };
+        let mut names = HashSet::new();
         let mut literal = String::new();
         let mut captured = false;
         while let Some((c, escaped)) = chars.next() {
@@ -135,67 +173,29 @@ impl Pattern {
                 return Err(PatternError::MultipleCaptures);
             }
             captured = true;
-            if !literal.is_empty() {
-                parts.push((std::mem::take(&mut literal), None));
-            }
-            let catch_all = chars.peek() == Some(&('*', false));
-            if catch_all {
-                chars.next();
-            }
-            let mut name = String::new();
+            pattern.push_literal(&std::mem::take(&mut literal));
+
+            let mut body = String::new();
             loop {
-                let Some((c, escaped)) = chars.next() else {
-                    return Err(PatternError::InvalidCapture);
-                };
-                if c == '}' && !escaped {
-                    break;
+                match chars.next() {
+                    Some(('}', false)) => break,
+                    Some(('{' | '}', _)) | None => return Err(PatternError::InvalidCapture),
+                    Some((c, _)) => body.push(c),
                 }
-                if matches!(c, '/' | '*') || (c == '{' && !escaped) {
-                    return Err(PatternError::InvalidCapture);
-                }
-                name.push(c);
             }
-            if name.is_empty() {
-                return Err(PatternError::InvalidCapture);
-            }
-            if catch_all && chars.peek().is_some() {
+            let capture = Capture::parse(&body)?;
+            if capture.catch_all && chars.peek().is_some() {
                 return Err(PatternError::NonterminalCatchAll);
             }
-            parts.push((name, Some(catch_all)));
-        }
-        if !literal.is_empty() {
-            parts.push((literal, None));
-        }
-        Self::from_parts(parts.iter().map(|(text, capture)| (text.as_str(), *capture)))
-    }
-
-    // The derive emits raw literal/capture parts, never a second runtime template.
-    pub(super) fn from_parts<'a>(
-        parts: impl IntoIterator<Item = (&'a str, Option<bool>)>,
-    ) -> Result<Self, PatternError> {
-        let mut pattern = Self {
-            text: String::new(),
-            parts: Vec::new(),
-            captures: Vec::new(),
-        };
-        let mut names = HashSet::new();
-        for (text, capture) in parts {
-            if let Some(catch_all) = capture {
-                if !names.insert(text) {
-                    return Err(PatternError::DuplicateCapture { name: text.to_owned() });
-                }
-                let slot = pattern.captures.len();
-                pattern.captures.push(Capture {
-                    name: text.to_owned(),
-                    catch_all,
-                    constraint: None,
-                    expression: None,
-                });
-                pattern.parts.push(Part::Capture(slot));
-            } else {
-                pattern.push_part(Part::Literal(encode_literal(text)));
+            if !names.insert(capture.name.clone()) {
+                return Err(PatternError::DuplicateCapture { name: capture.name });
             }
+            pattern.parts.push(Part::Capture(pattern.captures.len()));
+            pattern.captures.push(capture);
         }
+        pattern.push_literal(&literal);
+        pattern.trim_trailing_slashes();
+        pattern.validate_optional()?;
         pattern.rebuild_text();
         Ok(pattern)
     }
@@ -206,183 +206,193 @@ impl Pattern {
         &self.text
     }
 
-    /// Sets or replaces a capture's full-value Rust regex.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown name or invalid regex. Look-around and
-    /// backreferences are unsupported. Constraints are not inferred from types.
-    pub fn constraint(mut self, name: &str, regex: &str) -> Result<Self, PatternError> {
-        self.set_constraint(name, regex)?;
-        Ok(self)
+    /// Returns the capture names in declaration order.
+    pub fn capture_names(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.captures.iter().map(|capture| capture.name.as_str())
     }
 
-    pub(super) fn set_constraint(&mut self, name: &str, expression: &str) -> Result<(), PatternError> {
-        let capture = self
-            .captures
-            .iter_mut()
-            .find(|capture| capture.name == name)
-            .ok_or_else(|| PatternError::UnknownCapture { name: name.to_owned() })?;
-        if capture.expression.as_deref() == Some(expression) {
-            return Ok(());
-        }
-        let regex = compile_constraint(expression).map_err(|source| PatternError::InvalidConstraint {
-            name: name.to_owned(),
-            source,
-        })?;
-        capture.constraint = Some(regex);
-        capture.expression = Some(expression.to_owned());
-        Ok(())
+    /// Returns the model field a capture names, as `slug` in `{post:slug}`.
+    pub fn field(&self, capture: &str) -> Option<&str> {
+        self.captures
+            .iter()
+            .find(|candidate| candidate.name == capture)
+            .and_then(|capture| capture.field.as_deref())
     }
 
-    /// Generates a path from exactly one nonempty binding per capture.
+    /// Sets a capture's constraint from an already compiled expression.
+    pub(super) fn apply_constraint(&mut self, name: &str, expression: &str, regex: Regex) -> Result<(), PatternError> {
+        apply_constraint(&mut self.captures, name, expression, regex)
+    }
+
+    /// Renders the path with a value for each capture, from `value`.
     ///
-    /// Values are decoded application strings. Ordinary captures encode slashes
-    /// and percent signs; catch-alls preserve slashes and encode percent signs.
-    /// No query is generated and no routing table is consulted.
-    ///
-    /// # Errors
-    /// Returns an error for missing, duplicate, unknown, empty, or constraint-invalid
-    /// bindings, or an invalid generated URI.
-    pub fn to_uri(&self, params: &[(&str, &str)]) -> Result<Uri, UrlError> {
-        for (i, &(name, _)) in params.iter().enumerate() {
-            if params[..i].iter().any(|&(prior, _)| prior == name) {
-                return Err(UrlError::DuplicateParameter { name: name.to_owned() });
-            }
-            if !self.captures.iter().any(|capture| capture.name == name) {
-                return Err(UrlError::UnknownParameter { name: name.to_owned() });
-            }
-        }
+    /// An optional capture whose value is absent or empty is left out with its
+    /// segment.
+    pub(super) fn render<'v>(&self, mut value: impl FnMut(&Capture) -> Option<&'v str>) -> Result<String, UrlError> {
         let mut path = String::with_capacity(self.text.len());
+        let mut omitted: Option<&str> = None;
         for part in &self.parts {
             match part {
                 Part::Literal(literal) => path.push_str(literal),
                 Part::Capture(slot) => {
                     let capture = &self.captures[*slot];
-                    let value = params
-                        .iter()
-                        .find(|&&(name, _)| name == capture.name)
-                        .map(|&(_, value)| value)
-                        .ok_or_else(|| UrlError::MissingParameter {
+                    let given = value(capture).filter(|value| !value.is_empty() || !capture.optional);
+                    let Some(given) = given else {
+                        if !capture.optional {
+                            return Err(UrlError::MissingParameter {
+                                name: capture.name.clone(),
+                            });
+                        }
+                        // Optional captures are whole segments: drop the slash
+                        // that introduced this one.
+                        path.pop();
+                        omitted.get_or_insert(&capture.name);
+                        continue;
+                    };
+                    if let Some(omitted) = omitted {
+                        return Err(UrlError::OmittedParameter {
                             name: capture.name.clone(),
-                        })?;
-                    capture.validate(value)?;
-                    write_parameter(&mut path, value, capture.catch_all)?;
+                            omitted: omitted.to_owned(),
+                        });
+                    }
+                    capture.validate(given)?;
+                    write!(path, "{}", encode_parameter(given, capture.catch_all))?;
                 }
             }
         }
-        Ok(Uri::try_from(path)?)
+        if path.is_empty() {
+            path.push('/');
+        }
+        Ok(path)
     }
 
-    /// Generates an absolute URL from bindings and an explicit HTTP(S) origin.
+    /// Returns every path the matcher must recognize, longest first.
     ///
-    /// # Errors
-    /// Returns binding errors from [`Self::to_uri`] or an invalid origin or URI.
-    pub fn to_url(&self, params: &[(&str, &str)], origin: &Uri) -> Result<Uri, UrlError> {
-        absolute_url(self.to_uri(params)?, origin)
-    }
-
-    // The derive supplies fields in capture-slot order, so named binding lookup
-    // is unnecessary. One scratch buffer serves every field's validation.
-    pub(super) fn to_uri_values(&self, values: &[&dyn fmt::Display]) -> Result<Uri, UrlError> {
-        let mut path = String::with_capacity(self.text.len());
-        let mut value = String::new();
-        for part in &self.parts {
-            match part {
-                Part::Literal(literal) => path.push_str(literal),
-                Part::Capture(slot) => {
-                    value.clear();
-                    write!(value, "{}", values[*slot])?;
-                    let capture = &self.captures[*slot];
-                    capture.validate(&value)?;
-                    write_parameter(&mut path, &value, capture.catch_all)?;
-                }
-            }
-        }
-        Ok(Uri::try_from(path)?)
-    }
-
-    pub(super) fn tokens(&self) -> Vec<Token> {
-        let mut tokens = Vec::new();
+    /// Each trailing optional segment that is left out yields a shorter
+    /// variant. All variants belong to one route.
+    pub(super) fn variants(&self) -> Vec<Variant> {
+        let mut tokens = Vec::with_capacity(self.text.len());
+        // The index of the slash that introduces each optional capture.
+        let mut cuts = Vec::new();
         for part in &self.parts {
             match part {
                 Part::Literal(literal) => tokens.extend(literal.bytes().map(Token::Byte)),
-                Part::Capture(slot) => tokens.push(if self.captures[*slot].catch_all {
-                    Token::CatchAll
-                } else {
-                    Token::Parameter
-                }),
+                Part::Capture(slot) => {
+                    let capture = &self.captures[*slot];
+                    if capture.optional {
+                        cuts.push((tokens.len() - 1, *slot));
+                    }
+                    tokens.push(if capture.catch_all {
+                        Token::CatchAll
+                    } else {
+                        Token::Parameter
+                    });
+                }
             }
         }
-        tokens
+        let mut variants = Vec::with_capacity(cuts.len() + 1);
+        for &(cut, arity) in &cuts {
+            let shorter = match &tokens[..cut] {
+                [] => vec![Token::Byte(b'/')],
+                prefix => prefix.to_vec(),
+            };
+            variants.push(Variant { tokens: shorter, arity });
+        }
+        variants.push(Variant {
+            tokens,
+            arity: self.captures.len(),
+        });
+        variants.reverse();
+        variants
     }
 
     pub(super) fn has_catch_all(&self) -> bool {
         self.captures.iter().any(|capture| capture.catch_all)
     }
 
-    pub(super) fn constraint_count(&self) -> usize {
-        self.captures
+    pub(super) fn has_optional(&self) -> bool {
+        self.captures.iter().any(|capture| capture.optional)
+    }
+
+    /// Counts the constrained captures among the first `arity`.
+    pub(super) fn constraint_count(&self, arity: usize) -> usize {
+        self.captures[..arity]
             .iter()
             .filter(|capture| capture.constraint.is_some())
             .count()
     }
 
-    pub(super) fn same_constraints(&self, other: &Self) -> bool {
-        self.captures
+    /// Compares the constraints of the first `arity` captures of both patterns.
+    pub(super) fn same_constraints(&self, other: &Self, arity: usize) -> bool {
+        self.captures[..arity]
             .iter()
-            .map(|c| &c.expression)
-            .eq(other.captures.iter().map(|c| &c.expression))
+            .map(|capture| &capture.expression)
+            .eq(other.captures[..arity].iter().map(|capture| &capture.expression))
     }
 
-    // Validate before moving anything so callers retain the original declaration
-    // for diagnostics. The child is already owned by the compiler.
-    pub(super) fn prepend(&mut self, prefix: &Self) -> Result<(), PatternError> {
-        if prefix.text == "/" {
-            return Ok(());
+    fn push_literal(&mut self, literal: &str) {
+        if literal.is_empty() {
+            return;
         }
-        for capture in &self.captures {
-            if prefix.captures.iter().any(|prior| prior.name == capture.name) {
-                return Err(PatternError::DuplicateCapture {
-                    name: capture.name.clone(),
-                });
+        let encoded = encode_literal(literal);
+        match self.parts.last_mut() {
+            Some(Part::Literal(prior)) => prior.push_str(&encoded),
+            _ => self.parts.push(Part::Literal(encoded)),
+        }
+    }
+
+    fn trim_trailing_slashes(&mut self) {
+        let only = self.parts.len() == 1;
+        if let Some(Part::Literal(literal)) = self.parts.last_mut() {
+            let trimmed = literal.trim_end_matches('/').len();
+            literal.truncate(trimmed);
+            match (literal.is_empty(), only) {
+                (true, true) => literal.push('/'),
+                (true, false) => {
+                    self.parts.pop();
+                }
+                (false, _) => {}
             }
         }
-        let mut joined = prefix.clone();
-        if let Some(Part::Literal(literal)) = joined.parts.last_mut()
-            && literal.ends_with('/')
-        {
-            literal.pop();
-        }
-        if self.text != "/" {
-            if let Some(Part::Literal(literal)) = self.parts.first_mut() {
-                literal.remove(0);
+    }
+
+    fn validate_optional(&self) -> Result<(), PatternError> {
+        let mut trailing = false;
+        for (index, part) in self.parts.iter().enumerate() {
+            match part {
+                Part::Capture(slot) => {
+                    let capture = &self.captures[*slot];
+                    if capture.optional {
+                        let whole_segment = matches!(&self.parts[..index], [.., Part::Literal(prior)] if prior.ends_with('/'))
+                            && matches!(self.parts.get(index + 1), None | Some(Part::Literal(_)));
+                        if !whole_segment {
+                            return Err(PatternError::NonterminalOptional {
+                                name: capture.name.clone(),
+                            });
+                        }
+                        trailing = true;
+                    } else if trailing {
+                        return Err(PatternError::NonterminalOptional {
+                            name: self.first_optional().to_owned(),
+                        });
+                    }
+                }
+                Part::Literal(literal) if trailing && literal != "/" => {
+                    return Err(PatternError::NonterminalOptional {
+                        name: self.first_optional().to_owned(),
+                    });
+                }
+                Part::Literal(_) => {}
             }
-            joined.push_part(Part::Literal("/".to_owned()));
-            let base = joined.captures.len();
-            joined.captures.append(&mut self.captures);
-            for part in self.parts.drain(..) {
-                joined.push_part(match part {
-                    Part::Capture(slot) => Part::Capture(base + slot),
-                    part => part,
-                });
-            }
         }
-        joined.rebuild_text();
-        *self = joined;
         Ok(())
     }
 
-    fn push_part(&mut self, part: Part) {
-        if let Part::Literal(literal) = &part {
-            if literal.is_empty() {
-                return;
-            }
-            if let Some(Part::Literal(prior)) = self.parts.last_mut() {
-                prior.push_str(literal);
-                return;
-            }
-        }
-        self.parts.push(part);
+    fn first_optional(&self) -> &str {
+        self.captures
+            .iter()
+            .find(|capture| capture.optional)
+            .map_or("", |capture| capture.name.as_str())
     }
 
     fn rebuild_text(&mut self) {
@@ -396,11 +406,13 @@ impl Pattern {
                     if capture.catch_all {
                         self.text.push('*');
                     }
-                    for c in capture.name.chars() {
-                        if matches!(c, '{' | '}') {
-                            self.text.push(c);
-                        }
-                        self.text.push(c);
+                    self.text.push_str(&capture.name);
+                    if let Some(field) = &capture.field {
+                        self.text.push(':');
+                        self.text.push_str(field);
+                    }
+                    if capture.optional {
+                        self.text.push('?');
                     }
                     self.text.push('}');
                 }
@@ -410,13 +422,56 @@ impl Pattern {
 }
 
 impl Capture {
+    /// Parses a capture body: `name`, `*name`, `name:field`, with an optional trailing `?`.
+    pub(super) fn parse(body: &str) -> Result<Self, PatternError> {
+        let (body, optional) = body.strip_suffix('?').map_or((body, false), |body| (body, true));
+        let (body, catch_all) = body.strip_prefix('*').map_or((body, false), |body| (body, true));
+        let (name, field) = body
+            .split_once(':')
+            .map_or((body, None), |(name, field)| (name, Some(field)));
+        if name.is_empty() || name.contains(['/', '*', ':', '?', '{', '}']) {
+            return Err(PatternError::InvalidName { name: name.to_owned() });
+        }
+        if let Some(field) = field {
+            if catch_all {
+                return Err(PatternError::CatchAllField { name: name.to_owned() });
+            }
+            let identifier = field.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                && field.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            if !identifier {
+                return Err(PatternError::InvalidField {
+                    name: name.to_owned(),
+                    field: field.to_owned(),
+                });
+            }
+        }
+        if catch_all && optional {
+            return Err(PatternError::OptionalCatchAll { name: name.to_owned() });
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            catch_all,
+            optional,
+            field: field.map(str::to_owned),
+            constraint: None,
+            expression: None,
+        })
+    }
+
+    #[inline]
     pub(super) fn matches(&self, value: &str) -> bool {
         self.constraint
             .as_ref()
             .is_none_or(|constraint| constraint.is_match(value))
     }
 
-    fn validate(&self, value: &str) -> Result<(), UrlError> {
+    /// The constraint's expression, when the capture has one.
+    #[inline]
+    pub(super) fn expression(&self) -> Option<&str> {
+        self.expression.as_deref()
+    }
+
+    pub(super) fn validate(&self, value: &str) -> Result<(), UrlError> {
         if value.is_empty() {
             return Err(UrlError::EmptyParameter {
                 name: self.name.clone(),
@@ -432,7 +487,72 @@ impl Capture {
     }
 }
 
-fn compile_constraint(expression: &str) -> Result<Regex, regex::Error> {
+/// Sets the constraint of the capture called `name` among `captures`.
+pub(super) fn apply_constraint(
+    captures: &mut [Capture],
+    name: &str,
+    expression: &str,
+    regex: Regex,
+) -> Result<(), PatternError> {
+    let capture = captures
+        .iter_mut()
+        .find(|capture| capture.name == name)
+        .ok_or_else(|| PatternError::UnknownCapture { name: name.to_owned() })?;
+    capture.constraint = Some(regex);
+    capture.expression = Some(expression.to_owned());
+    Ok(())
+}
+
+/// Joins a group prefix and a declaration the way the router mounts routes.
+///
+/// Boundary slashes collapse to one, trailing slashes are dropped, and the
+/// result always starts with `/`. A child of `/` denotes the prefix itself.
+pub(super) fn join(prefix: &str, path: &str) -> String {
+    let (prefix, path) = (prefix.trim_matches('/'), path.trim_matches('/'));
+    let mut joined = String::with_capacity(prefix.len() + path.len() + 2);
+    for segment in [prefix, path] {
+        if !segment.is_empty() {
+            joined.push('/');
+            joined.push_str(segment);
+        }
+    }
+    if joined.is_empty() {
+        joined.push('/');
+    }
+    joined
+}
+
+/// Removes the trailing slashes the router ignores from a request path.
+#[inline]
+pub(super) fn trim_request_path(path: &str) -> &str {
+    match path.trim_end_matches('/') {
+        "" => "/",
+        trimmed => trimmed,
+    }
+}
+
+/// Returns whether every `?` in a declaration is a capture's optional marker
+/// and no `#` appears outside a capture, so the declaration has no query or
+/// fragment. Malformed braces are reported later, by the parser.
+fn markers_inside_captures(declaration: &str) -> bool {
+    let mut depth = 0usize;
+    let mut chars = declaration.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' if chars.peek() == Some(&c) && depth == 0 => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '?' if depth > 0 => {}
+            '?' | '#' => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+pub(super) fn compile_constraint(expression: &str) -> Result<Regex, regex::Error> {
     // Parsing resolves flags and comments before anchors are added. Appending a
     // textual wrapper would let a trailing verbose-mode comment consume it.
     let expression = regex_syntax::parse(expression).map_err(|error| regex::Error::Syntax(error.to_string()))?;
@@ -440,29 +560,19 @@ fn compile_constraint(expression: &str) -> Result<Regex, regex::Error> {
     Regex::new(&anchored.to_string())
 }
 
-pub(super) fn write_parameter(
-    output: &mut impl fmt::Write,
-    value: &(impl fmt::Display + ?Sized),
-    catch_all: bool,
-) -> fmt::Result {
-    let set = if catch_all { CATCH_ALL } else { PARAMETER };
-    fmt::write(&mut EncodingWriter { output, set }, format_args!("{value}"))
+/// Encodes a query-string name or value.
+#[inline]
+pub(super) fn encode_query(value: &str) -> impl std::fmt::Display + '_ {
+    utf8_percent_encode(value, PARAMETER)
 }
 
-struct EncodingWriter<'a, W> {
-    output: &'a mut W,
-    set: &'static AsciiSet,
-}
-
-impl<W: fmt::Write> fmt::Write for EncodingWriter<'_, W> {
-    #[inline]
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        write!(self.output, "{}", utf8_percent_encode(value, self.set))
-    }
+#[inline]
+fn encode_parameter(value: &str, catch_all: bool) -> impl std::fmt::Display + '_ {
+    utf8_percent_encode(value, if catch_all { CATCH_ALL } else { PARAMETER })
 }
 
 fn encode_literal(literal: &str) -> String {
-    let mut output = String::new();
+    let mut output = String::with_capacity(literal.len());
     let bytes = literal.as_bytes();
     let mut start = 0;
     let mut i = 0;
@@ -493,32 +603,4 @@ pub(super) fn absolute_url(path: Uri, origin: &Uri) -> Result<Uri, UrlError> {
     let mut parts = origin.clone().into_parts();
     parts.path_and_query = path.into_parts().path_and_query;
     Ok(Uri::from_parts(parts)?)
-}
-
-pub(super) fn with_prefix(path: Uri, prefix: &str) -> Result<Uri, UrlError> {
-    if prefix == "/" {
-        return Ok(path);
-    }
-    let invalid = || UrlError::InvalidPrefix {
-        prefix: prefix.to_owned(),
-    };
-    if !prefix.starts_with('/') || !prefix.is_ascii() || prefix.contains(['#', '{', '}']) {
-        return Err(invalid());
-    }
-    let parsed = prefix.parse::<Uri>().map_err(|_| invalid())?;
-    if parsed.scheme().is_some() || parsed.authority().is_some() || parsed.query().is_some() {
-        return Err(invalid());
-    }
-    let joined_prefix = prefix.strip_suffix('/').unwrap_or(prefix);
-    if path.path() == "/" {
-        return if joined_prefix.len() == prefix.len() {
-            Ok(parsed)
-        } else {
-            Ok(joined_prefix.parse()?)
-        };
-    }
-    Ok(Uri::try_from(format!(
-        "{joined_prefix}/{}",
-        path.path().strip_prefix('/').expect("generated paths are absolute")
-    ))?)
 }

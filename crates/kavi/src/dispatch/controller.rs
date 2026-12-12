@@ -1,6 +1,7 @@
 use crate::{
     Error,
     http::{IntoResponse, Request, Response},
+    routing::{ParamsKind, Untyped},
     services::{Dependencies, Requirement},
 };
 
@@ -45,6 +46,11 @@ pub trait Controller: 'static {
     #[doc(hidden)]
     const REQUIREMENTS: &'static [Requirement] = &[];
 
+    /// How links to the controller's route fill its parameters:
+    /// [`crate::routing::Untyped`], or [`crate::routing::Typed`] for
+    /// `#[controller(params = T)]`.
+    type Params: ParamsKind;
+
     /// Names the controller in diagnostics.
     fn name(&self) -> &'static str {
         super::binding::handler_name::<Self>()
@@ -63,6 +69,8 @@ where
     F: for<'r> AsyncFn(&'r mut Request) -> R + 'static,
     R: IntoResponse + 'static,
 {
+    type Params = Untyped;
+
     #[inline]
     async fn handle(&self, request: &mut Request, _: Dependencies<'_>) -> Result<Response, Error> {
         self(request).await.into_outcome()

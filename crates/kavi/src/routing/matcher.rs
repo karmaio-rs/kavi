@@ -6,11 +6,28 @@ use std::{
     str::Utf8Error,
 };
 
-use super::{RouteInfo, params::Param, pattern::Token};
+use smallvec::SmallVec;
 
+use super::{
+    Pattern,
+    params::{Captures, Param},
+    pattern::Token,
+};
+
+/// The patterns a matcher's candidates refer to, by candidate id.
+pub(super) trait Patterns {
+    fn pattern(&self, id: usize) -> &Pattern;
+}
+
+/// One route variant stored at a matcher endpoint.
 #[derive(Clone, Copy)]
 pub(super) struct Candidate {
+    /// The route's index in the compiled table.
     pub(super) id: usize,
+    /// How many of the route's captures this variant binds; fewer than all when
+    /// trailing optional segments are left out.
+    pub(super) arity: usize,
+    /// Whether the candidate answers HEAD on behalf of a GET route.
     pub(super) implicit: bool,
 }
 
@@ -68,22 +85,17 @@ enum NodeKind {
     CatchAll,
 }
 
-pub(super) struct Match {
-    pub(super) id: usize,
-    pub(super) params: Vec<Param>,
-}
-
 impl MatcherBuilder {
-    pub(super) fn insert(
+    pub(super) fn insert<P: Patterns + ?Sized>(
         &mut self,
         tokens: &[Token],
         candidate: Candidate,
-        routes: &[RouteInfo],
+        routes: &P,
     ) -> Result<(), InsertError> {
         self.root.insert_tokens(tokens, candidate, routes)
     }
 
-    pub(super) fn finish(self, routes: &[RouteInfo]) -> Matcher {
+    pub(super) fn finish<P: Patterns + ?Sized>(self, routes: &P) -> Matcher {
         Matcher {
             root: self.root.freeze(routes),
         }
@@ -91,7 +103,7 @@ impl MatcherBuilder {
 }
 
 impl BuildNode {
-    fn freeze(mut self, routes: &[RouteInfo]) -> Node {
+    fn freeze<P: Patterns + ?Sized>(mut self, routes: &P) -> Node {
         let kind = match self.node_type {
             NodeType::Root | NodeType::Static => NodeKind::Static,
             NodeType::Param { .. } => NodeKind::Param,
@@ -104,7 +116,7 @@ impl BuildNode {
         self.candidates.sort_unstable_by_key(|candidate| {
             (
                 candidate.implicit,
-                Reverse(routes[candidate.id].pattern.constraint_count()),
+                Reverse(routes.pattern(candidate.id).constraint_count(candidate.arity)),
                 candidate.id,
             )
         });
@@ -129,20 +141,37 @@ fn literal_bytes(tokens: Vec<Token>) -> Box<[u8]> {
         .collect()
 }
 
+/// Pending branches and capture ranges stay on the stack for typical routes.
+type Stack<'a> = SmallVec<[Search<'a>; 8]>;
+type Ranges = SmallVec<[Range<usize>; 8]>;
+
 impl Matcher {
-    pub(super) fn at(&self, path: &str, routes: &[RouteInfo]) -> Result<Option<Match>, Utf8Error> {
-        let mut params = Vec::new();
-        Ok(self.search(path, routes, &mut params)?.map(|id| Match { id, params }))
+    /// Recognizes `path`, writing the selected route's decoded captures to `params`.
+    ///
+    /// Returns the selected route's index. `params` holds scratch values when
+    /// nothing is selected.
+    pub(super) fn at<P: Patterns + ?Sized>(
+        &self,
+        path: &str,
+        routes: &P,
+        params: &mut Captures,
+    ) -> Result<Option<usize>, Utf8Error> {
+        self.search(path, routes, params)
     }
 
     // Probes retain decoding and constraint semantics without materializing
-    // request metadata or a Match. Scratch values are discarded after lookup.
-    pub(super) fn matches(&self, path: &str, routes: &[RouteInfo]) -> Result<bool, Utf8Error> {
-        Ok(self.search(path, routes, &mut Vec::new())?.is_some())
+    // the selected route's captures beyond the stack.
+    pub(super) fn matches<P: Patterns + ?Sized>(&self, path: &str, routes: &P) -> Result<bool, Utf8Error> {
+        Ok(self.search(path, routes, &mut Captures::new())?.is_some())
     }
 
-    fn search(&self, path: &str, routes: &[RouteInfo], params: &mut Vec<Param>) -> Result<Option<usize>, Utf8Error> {
-        let mut stack = Vec::new();
+    fn search<P: Patterns + ?Sized>(
+        &self,
+        path: &str,
+        routes: &P,
+        params: &mut Captures,
+    ) -> Result<Option<usize>, Utf8Error> {
+        let mut stack = Stack::new();
         let mut next = Some(Search {
             node: &self.root,
             offset: 0,
@@ -150,7 +179,7 @@ impl Matcher {
             capture: None,
             leaf: false,
         });
-        let mut ranges = Vec::new();
+        let mut ranges = Ranges::new();
         while let Some(search) = next.take().or_else(|| stack.pop()) {
             ranges.truncate(search.params);
             if let Some(capture) = search.capture {
@@ -252,12 +281,12 @@ impl Matcher {
 }
 
 impl Node {
-    fn qualify(
+    fn qualify<P: Patterns + ?Sized>(
         &self,
         path: &str,
         ranges: &[Range<usize>],
-        routes: &[RouteInfo],
-        params: &mut Vec<Param>,
+        routes: &P,
+        params: &mut Captures,
     ) -> Result<Option<usize>, Utf8Error> {
         if self.candidates.is_empty() {
             return Ok(None);
@@ -270,8 +299,8 @@ impl Node {
             .candidates
             .iter()
             .find(|candidate| {
-                routes[candidate.id]
-                    .pattern
+                routes
+                    .pattern(candidate.id)
                     .captures
                     .iter()
                     .zip(params.iter())
@@ -290,9 +319,9 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    // Keep the next preferred branch inline. Allocate a stack only when another
-    // branch must be saved for backtracking.
-    fn schedule(self, next: &mut Option<Self>, stack: &mut Vec<Self>) {
+    // Keep the next preferred branch inline, and save another branch for
+    // backtracking only when one exists.
+    fn schedule(self, next: &mut Option<Self>, stack: &mut Stack<'a>) {
         if let Some(prior) = next.replace(self) {
             stack.push(prior);
         }
@@ -349,10 +378,13 @@ impl<'node> InsertState<'node> {
 }
 
 impl BuildNode {
-    fn store(&mut self, candidate: Candidate, routes: &[RouteInfo]) -> Result<(), InsertError> {
+    fn store<P: Patterns + ?Sized>(&mut self, candidate: Candidate, routes: &P) -> Result<(), InsertError> {
+        // Candidates at one endpoint bind the same number of captures.
         if let Some(prior) = self.candidates.iter().find(|prior| {
             prior.implicit == candidate.implicit
-                && routes[prior.id].pattern.same_constraints(&routes[candidate.id].pattern)
+                && routes
+                    .pattern(prior.id)
+                    .same_constraints(routes.pattern(candidate.id), candidate.arity)
         }) {
             return Err(InsertError::Duplicate(prior.id));
         }
@@ -371,7 +403,12 @@ impl BuildNode {
         unreachable!("structural conflicts refer to an existing endpoint")
     }
 
-    fn insert_tokens(&mut self, route: &[Token], val: Candidate, routes: &[RouteInfo]) -> Result<(), InsertError> {
+    fn insert_tokens<P: Patterns + ?Sized>(
+        &mut self,
+        route: &[Token],
+        val: Candidate,
+        routes: &P,
+    ) -> Result<(), InsertError> {
         let mut remaining = route;
 
         self.priority += 1;

@@ -38,11 +38,14 @@ impl Kind {
 struct Options {
     path: Path,
     exclusive: bool,
+    /// A controller's route parameter type, from `params = T`.
+    params: Option<Type>,
 }
 
 fn options(args: TokenStream, kind: Kind) -> syn::Result<Options> {
     let mut path = None;
     let mut exclusive = false;
+    let mut params = None;
     syn::meta::parser(|meta| {
         if meta.path.is_ident("crate") {
             if path.is_some() {
@@ -54,10 +57,15 @@ fn options(args: TokenStream, kind: Kind) -> syn::Result<Options> {
                 return Err(meta.error("exclusive may only be specified once"));
             }
             exclusive = true;
+        } else if meta.path.is_ident("params") && kind == Kind::Controller {
+            if params.is_some() {
+                return Err(meta.error("params may only be specified once"));
+            }
+            params = Some(meta.value()?.parse::<Type>()?);
         } else if kind == Kind::Middleware {
             return Err(meta.error("expected `exclusive` or `crate = \"framework_alias\"`"));
         } else {
-            return Err(meta.error("expected `crate = \"framework_alias\"`"));
+            return Err(meta.error("expected `params = Type` or `crate = \"framework_alias\"`"));
         }
         Ok(())
     })
@@ -65,6 +73,7 @@ fn options(args: TokenStream, kind: Kind) -> syn::Result<Options> {
     Ok(Options {
         path: path.unwrap_or_else(|| parse_quote!(::kavi)),
         exclusive,
+        params,
     })
 }
 
@@ -75,7 +84,11 @@ fn options(args: TokenStream, kind: Kind) -> syn::Result<Options> {
 /// nested, unchanged, inside the generated `handle`, which resolves the
 /// services, borrows the parameters from `self`, and converts the result.
 pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn::Result<TokenStream> {
-    let Options { path, exclusive } = options(args, kind)?;
+    let Options {
+        path,
+        exclusive,
+        params,
+    } = options(args, kind)?;
     let signature = &function.sig;
     if signature.asyncness.is_none() {
         return Err(syn::Error::new_spanned(signature, "handler functions must be async"));
@@ -256,6 +269,11 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             .retain(|attribute| !attribute.path().is_ident("dependency"));
     }
     function.vis = syn::Visibility::Inherited;
+    // The function is nested inside `handle` under a name of its own, so in
+    // its body the handler's name still means the generated type, as in
+    // `url::route(show, ..)` linking to its own route.
+    let inner = syn::Ident::new("__kavi_handler", proc_macro2::Span::mixed_site());
+    function.sig.ident = inner.clone();
 
     let definition = if fields.is_empty() {
         quote! {
@@ -278,6 +296,10 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
             const EXCLUSIVE: bool = true;
         )
     });
+    let params = (kind == Kind::Controller).then(|| match &params {
+        Some(params) => quote!(type Params = #path::routing::Typed<#params>;),
+        None => quote!(type Params = #path::routing::Untyped;),
+    });
 
     Ok(quote! {
         #(#configuration)*
@@ -292,6 +314,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
         impl #path::dispatch::#handler_trait for #name {
             const REQUIREMENTS: &'static [#path::services::Requirement] = &[#(#requirements),*];
             #exclusive
+            #params
 
             #[inline]
             fn name(&self) -> &'static str {
@@ -309,7 +332,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
                 let #injector = #dependencies.injector(#request_name);
                 #(#resolutions)*
                 #path::http::IntoResponse::into_outcome(
-                    #name(#(#services,)* #request_name, #next_argument #(#borrowed),*).await
+                    #inner(#(#services,)* #request_name, #next_argument #(#borrowed),*).await
                 )
             }
         }

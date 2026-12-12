@@ -5,7 +5,7 @@ use http::StatusCode;
 use crate::{
     Error, ErrorHandler, HttpStatus,
     config::{Config, Environment, Sections},
-    routing::Router,
+    routing::Routing,
     services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
 };
 
@@ -35,8 +35,10 @@ use super::{Blueprint, Errors, MiddlewareStack, blueprint::Hooks};
 ///     .with_services(|services| {
 ///         services.instance(Greeting("Hello"));
 ///     })
-///     .with_routes(|router| {
-///         router.get("/", home);
+///     .with_routing(|routing| {
+///         routing.web(|route| {
+///             route.get("/", home);
+///         });
 ///         Ok(())
 ///     })
 ///     .prepare()
@@ -129,11 +131,21 @@ impl Configuration {
         self
     }
 
-    /// Adds the application's routes on every worker, after every provider's.
+    /// Registers the application's route files on every worker, after every
+    /// provider's routes: web routes, API routes under `/api`, and plain ones.
+    ///
+    /// ```rust,ignore
+    /// Application::configure().with_routing(|routing| {
+    ///     routing.web(web::routes).api(api::routes);
+    ///     Ok(())
+    /// })
+    /// ```
+    ///
+    /// Several hooks add to the same [`Routing`].
     ///
     /// # Errors
     /// A failure returned by the hook stops the worker's build.
-    pub fn with_routes(mut self, add: impl Fn(&mut Router) -> Result<(), Error> + Send + Sync + 'static) -> Self {
+    pub fn with_routing(mut self, add: impl Fn(&mut Routing) -> Result<(), Error> + Send + Sync + 'static) -> Self {
         self.hooks.routes.push(Box::new(add));
         self
     }

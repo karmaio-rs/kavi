@@ -13,12 +13,11 @@ use crate::{
     context::{self, Context, RequestInfo},
     dispatch::{DispatchFuture, ErasedController, ErasedMiddleware, Next, Terminal},
     http::{
-        Body, HeaderValue, MetadataError, Method, Request, RequestExt, RequestMetadata, Response, RoutingInfo,
-        StatusCode,
+        Body, HeaderValue, MetadataError, Method, Request, RequestExt, RequestMetadata, Response, StatusCode,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
     },
-    routing::{RecognitionError, RoutingTable},
+    routing::{RecognitionError, Recognized, RoutingTable},
     services::Services,
 };
 
@@ -134,12 +133,15 @@ impl Application {
     /// When the response body streams, the context stays installed around each
     /// of its reads and lives until the body ends or is dropped.
     pub async fn handle(&self, mut request: Request) -> Response {
-        request.extensions_mut().remove::<RoutingInfo>();
         let head = request.method() == Method::HEAD;
         let metadata = capture_metadata(&mut request);
-        let info = RequestInfo::new(request.method().clone(), request.original_uri().clone());
+        let info = RequestInfo::new(
+            request.method().clone(),
+            request.original_uri().clone(),
+            request.origin(),
+        );
         let context = Context::new(Rc::clone(&self.parts), Some(info));
-        let mut response = context::within(&context, self.run(&mut request, metadata)).await;
+        let mut response = context::within(&context, self.run(&mut request, metadata, &context)).await;
         response.body_mut().bind_context(&context);
         if head {
             let status = response.status();
@@ -174,9 +176,12 @@ impl Application {
     }
 
     /// Runs application middleware and routing, containing panics.
-    async fn run(&self, request: &mut Request, metadata: Result<(), MetadataError>) -> Response {
+    async fn run(&self, request: &mut Request, metadata: Result<(), MetadataError>, context: &Context) -> Response {
         let errors = &self.parts.errors;
-        let routing = RouteDispatch(self);
+        let routing = RouteDispatch {
+            application: self,
+            context,
+        };
         let terminal = match metadata {
             Ok(()) => Terminal::Controller(&routing),
             Err(error) => Terminal::Error(Box::new(Error::from(error))),
@@ -191,15 +196,27 @@ impl Application {
         }
     }
 
-    async fn dispatch(&self, request: &mut Request) -> Result<Response, Error> {
+    /// Recognizes the request's route and runs its middleware and controller.
+    ///
+    /// The selected route is recorded in the request's context, where
+    /// middleware and the controller read it through [`Context::route`].
+    async fn dispatch(&self, request: &mut Request, context: &Context) -> Result<Response, Error> {
         let routes = &self.parts.routes;
-        let (chain, terminal) = match routes.recognize(request.method(), request.uri()) {
-            Ok(selected) => {
-                if let Some(metadata) = selected.metadata {
-                    request.extensions_mut().insert(metadata);
-                }
-                (selected.chain, Terminal::Controller(selected.controller))
+        let host = request.authority().map(|authority| authority.host());
+        let (chain, terminal) = match routes.recognize(request.method(), host, request.uri()) {
+            Ok(Recognized::Route {
+                controller,
+                chain,
+                matched,
+            }) => {
+                context.set_route(matched);
+                (chain, Terminal::Controller(controller))
             }
+            Ok(Recognized::Fallback { controller, chain }) => (chain, Terminal::Controller(controller)),
+            Ok(Recognized::Options(allowed)) => (
+                routes.error_chain(),
+                Terminal::Response(Box::new(options_response(&allowed))),
+            ),
             Err(error) => (routes.error_chain(), Terminal::Error(Box::new(routing_error(error)))),
         };
         Next::new(routes.middleware(), chain, terminal, &self.parts.errors)
@@ -231,12 +248,33 @@ fn routing_error(error: RecognitionError) -> Error {
     }
 }
 
+/// Answers an `OPTIONS` request for a path whose routes don't handle `OPTIONS`.
+///
+/// The response lists the methods the path supports and has no content.
+fn options_response(allowed: &[Method]) -> Response {
+    let mut list = String::new();
+    for method in allowed {
+        if !list.is_empty() {
+            list.push_str(", ");
+        }
+        list.push_str(method.as_str());
+    }
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    let allow = HeaderValue::try_from(list).expect("method names are valid header values");
+    response.headers_mut().insert(header::ALLOW, allow);
+    response
+}
+
 /// Enters application-owned routing through the existing terminal call contract.
-struct RouteDispatch<'a>(&'a Application);
+struct RouteDispatch<'a> {
+    application: &'a Application,
+    context: &'a Context,
+}
 
 impl ErasedController for RouteDispatch<'_> {
     fn call<'a>(&'a self, request: &'a mut Request) -> DispatchFuture<'a> {
-        Box::pin(self.0.dispatch(request))
+        Box::pin(self.application.dispatch(request, self.context))
     }
 }
 

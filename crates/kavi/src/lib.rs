@@ -2,7 +2,7 @@
 //!
 //! HTTP messages, extractors, and response types live in [`http`].
 //! [`routing`] selects paths and methods; [`Application`] executes [`dispatch`] controllers and middleware.
-//! [`foundation::server`] adapts accepted transports to the application.
+//! [`Application::http_service`] takes requests from any Vakya connection driver.
 //! [`Error`] provides the shared framework error contract.
 //!
 //! An application is configured with [`Application::configure`] in the

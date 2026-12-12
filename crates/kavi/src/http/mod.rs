@@ -20,7 +20,7 @@
 //! store compatible metadata; worker-local values for a request belong in its
 //! [`crate::context::Context`].
 //! [`crate::Application`] captures origin metadata before middleware;
-//! [`crate::foundation::server`] supplies actual transport facts.
+//! whoever accepts the connection supplies actual transport facts through [`crate::Application::http_service`].
 //! [`trusted_proxies`](crate::http::middleware::trusted_proxies) explicitly establishes which forwarding peers are trusted.
 //! Metadata is read through [`RequestExt`]; its storage type is internal.
 //! Pass synthetic requests through Application for the same initialization.

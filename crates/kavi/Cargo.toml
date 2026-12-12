@@ -22,11 +22,12 @@ edition.workspace = true
 default = []
 cookies = ["dep:biscotti"]
 typed-headers = ["dep:headers"]
+server = ["karmaio/net"]
 
 [dependencies]
 # Core dependencies
 kavi-macros = { version = "0.1.0", path = "../kavi-macros" }
-karmaio = { version = "0.2.1", features = ["macros", "net", "bytes", "fs", "signal", "stream", "sync"] }
+karmaio = { version = "0.2.1", features = ["macros", "bytes", "fs", "signal", "stream", "sync"] }
 regex = { version = "1" }
 regex-syntax = { version = "0.8" }
 serde = { version = "1", features = ["derive"] }

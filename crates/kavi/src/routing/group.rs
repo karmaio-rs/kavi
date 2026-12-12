@@ -1,7 +1,7 @@
 use std::{any::TypeId, panic::Location};
 
 use super::{
-    Router,
+    RouteFile, Router,
     pattern::join,
     route::{ConstraintSpec, MiddlewareOp, ScopedBindings, constraint_helpers, set_constraint},
 };
@@ -44,6 +44,8 @@ pub(super) struct GroupSettings {
     pub(super) middleware: Vec<MiddlewareOp>,
     pub(super) constraints: Vec<ConstraintSpec>,
     pub(super) scoped_bindings: Option<ScopedBindings>,
+    /// The route file the group's routes belong to.
+    pub(super) file: Option<RouteFile>,
 }
 
 impl<'a> RouteGroup<'a> {
@@ -116,6 +118,12 @@ impl<'a> RouteGroup<'a> {
     }
 
     constraint_helpers!(Self);
+
+    /// Marks the group's routes as belonging to a route file.
+    pub(crate) fn file(mut self, file: RouteFile) -> Self {
+        self.settings.file = Some(file);
+        self
+    }
 
     /// Scopes every nested model binding of the group's routes to its parent,
     /// as [`super::Route::scope_bindings`] does.

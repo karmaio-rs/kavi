@@ -92,6 +92,13 @@ impl<'a> CurrentRoute<'a> {
     }
 
     /// Returns the route's catalog entry.
+    /// Returns the route file the route was declared in, as
+    /// [`RouteInfo::file`] does.
+    #[inline]
+    pub fn file(&self) -> Option<super::RouteFile> {
+        self.info.file()
+    }
+
     #[inline]
     pub fn info(&self) -> &'a RouteInfo {
         self.info

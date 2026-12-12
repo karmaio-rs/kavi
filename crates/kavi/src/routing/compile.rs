@@ -18,6 +18,7 @@ use std::{
 
 use regex::Regex;
 
+use super::RouteFile;
 use super::{
     Domain, ParamFields, Pattern, PatternError, RouteInfo, RouteProblem,
     matcher::{Candidate, InsertError, Matcher, MatcherBuilder, Patterns},
@@ -44,6 +45,7 @@ pub(super) struct RouteSpec {
     pub(super) params: ParamFields,
     pub(super) middleware: Vec<&'static str>,
     pub(super) scoped_bindings: ScopedBindings,
+    pub(super) file: Option<RouteFile>,
     pub(super) location: &'static Location<'static>,
 }
 
@@ -179,6 +181,7 @@ impl Paths {
                 target: spec.target.clone(),
                 middleware: spec.middleware.clone().into_boxed_slice(),
                 scoped_bindings: spec.scoped_bindings,
+                file: spec.file,
                 location: spec.location,
             });
         }

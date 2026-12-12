@@ -1,5 +1,6 @@
 use std::{any::TypeId, panic::Location};
 
+use super::RouteFile;
 use super::{Domain, ParamFields, Pattern};
 use crate::{
     dispatch::{Controller, ControllerFactory, IntoMiddleware, Middleware, MiddlewareFactory},
@@ -205,6 +206,7 @@ pub struct RouteInfo {
     pub(super) target: Target,
     pub(super) middleware: Box<[&'static str]>,
     pub(super) scoped_bindings: ScopedBindings,
+    pub(super) file: Option<RouteFile>,
     pub(super) location: &'static Location<'static>,
 }
 
@@ -276,6 +278,13 @@ impl RouteInfo {
     #[inline]
     pub fn scoped_bindings(&self) -> ScopedBindings {
         self.scoped_bindings
+    }
+
+    /// Returns the route file the route was declared in, when it was declared
+    /// in the `web` or `api` file of [`super::Routing`].
+    #[inline]
+    pub fn file(&self) -> Option<RouteFile> {
+        self.file
     }
 
     /// Returns the source location where the route was registered.

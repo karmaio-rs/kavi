@@ -91,7 +91,7 @@ pub use current::CurrentRoute;
 pub(crate) use current::Matched;
 pub use domain::Domain;
 pub use error::{BuildError, MissingService, RouteProblem, UrlError};
-pub use files::Routing;
+pub use files::{RouteFile, Routing};
 pub use group::RouteGroup;
 pub use kavi_macros::resource;
 pub use params::RouteParams;

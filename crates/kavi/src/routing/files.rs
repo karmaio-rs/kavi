@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// A route file: a function that registers routes, such as `web::routes`.
-type RouteFile = Box<dyn FnOnce(&mut Router)>;
+type FileRoutes = Box<dyn FnOnce(&mut Router)>;
 
 /// The application's route files, which
 /// [`crate::foundation::Configuration::with_routing`] passes to its closure.
@@ -38,10 +38,20 @@ type RouteFile = Box<dyn FnOnce(&mut Router)>;
 ///
 /// Each worker runs the closure, so the route files and middleware groups are
 /// built on every worker and need not be `Send`.
+/// The route file a route was declared in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RouteFile {
+    /// The `web` file, wrapped in the `web` middleware group.
+    Web,
+    /// The `api` file, wrapped in the `api` middleware group and prefix.
+    Api,
+}
+
 pub struct Routing {
-    web: Vec<RouteFile>,
-    api: Vec<RouteFile>,
-    plain: Vec<RouteFile>,
+    web: Vec<FileRoutes>,
+    api: Vec<FileRoutes>,
+    plain: Vec<FileRoutes>,
     web_middleware: MiddlewareGroup,
     api_middleware: MiddlewareGroup,
     api_prefix: String,
@@ -118,20 +128,24 @@ impl Routing {
             api_prefix,
         } = self;
         if !web.is_empty() {
-            router.middleware(web_middleware).group(|route| {
+            router.middleware(web_middleware).file(RouteFile::Web).group(|route| {
                 for file in web {
                     file(route);
                 }
             });
         }
         if !api.is_empty() {
-            router.prefix(&api_prefix).middleware(api_middleware).group(|route| {
-                // A later fallback for the same prefix replaces this one.
-                route.fallback(api_not_found);
-                for file in api {
-                    file(route);
-                }
-            });
+            router
+                .prefix(&api_prefix)
+                .middleware(api_middleware)
+                .file(RouteFile::Api)
+                .group(|route| {
+                    // A later fallback for the same prefix replaces this one.
+                    route.fallback(api_not_found);
+                    for file in api {
+                        file(route);
+                    }
+                });
         }
         for file in plain {
             file(router);

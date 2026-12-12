@@ -147,6 +147,15 @@ pub enum CookieError {
     Parse(#[from] biscotti::errors::ParseError),
 }
 
+/// Reads one request cookie's processed value, ignoring every failure.
+pub(crate) fn read(request: &Request, processor: &Processor, name: &str) -> Option<String> {
+    let mut cookies = RequestCookies::new();
+    for value in request.headers().get_all(COOKIE) {
+        cookies.extend_from_header(value.to_str().ok()?, processor).ok()?;
+    }
+    cookies.get(name).map(|cookie| cookie.value().to_owned())
+}
+
 /// Records that [`cookies`](crate::http::middleware::cookies) will emit this request's cookie queue.
 #[inline]
 pub(crate) fn mark_enabled(request: &mut Request) {

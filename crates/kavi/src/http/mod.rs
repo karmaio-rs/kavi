@@ -33,12 +33,14 @@ pub mod extract;
 #[cfg(feature = "typed-headers")]
 #[doc(inline)]
 pub use headers as typed_headers;
+mod accept;
 mod content_type;
 mod metadata;
 pub mod middleware;
 pub mod multipart;
 pub mod response;
 
+mod query;
 mod request;
 
 pub use http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version};

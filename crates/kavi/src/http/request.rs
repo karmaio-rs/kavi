@@ -4,10 +4,16 @@ use std::net::{IpAddr, SocketAddr};
 
 use std::rc::Rc;
 
-use crate::{Error, context, dispatch::Controller, routing::RouteModel};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+
+use crate::{
+    Error, context,
+    dispatch::Controller,
+    routing::{RouteFile, RouteModel},
+};
 
 use super::{
-    Request, Uri,
+    Request, Uri, accept,
     extract::{FromRequestBody, FromRequestHead, ParamError, ParamsError, QueryError},
     metadata::RequestMetadata,
 };
@@ -126,11 +132,114 @@ pub trait RequestExt {
     /// Returns the original target captured before rewriting, or the current URI if uncaptured.
     fn original_uri(&self) -> &Uri;
 
-    /// Returns the effective client IP, or the actual socket peer when uncaptured.
-    fn client_ip(&self) -> Option<IpAddr>;
+    /// Returns the client's IP address.
+    ///
+    /// Behind a trusted proxy it is the address the proxy reports; otherwise
+    /// it is the socket peer's. An IPv4 address stays IPv4 even when a
+    /// dual-stack listener sees it as `::ffff:203.0.113.5`. Unix-socket and
+    /// in-memory connections have no IP address.
+    fn ip(&self) -> Option<IpAddr>;
 
     /// Returns the captured HTTP(S) origin, if scheme and authority are both known.
     fn origin(&self) -> Option<Uri>;
+
+    /// Returns the host the client asked for, without its port, such as
+    /// `example.com`, honoring trusted proxies.
+    fn host(&self) -> Option<&str>;
+
+    /// Returns whether the request was made over HTTPS, honoring trusted proxies.
+    fn is_secure(&self) -> bool;
+
+    /// Returns the path the client requested, such as `/users/1`.
+    ///
+    /// Like every URL helper here, it describes the original request, before
+    /// any rewrite; [`http::Request::uri`] is the effective, possibly
+    /// rewritten, target.
+    fn path(&self) -> &str;
+
+    /// Returns the URL without its query string, such as
+    /// `https://example.com/users`, when the origin is known.
+    fn url(&self) -> Option<Uri>;
+
+    /// Returns the URL with its query string, such as
+    /// `https://example.com/users?page=2`, when the origin is known.
+    fn full_url(&self) -> Option<Uri>;
+
+    /// Returns the full URL with parameters added, replacing parameters of
+    /// the same names, for links that change part of the current page's query:
+    /// `request.full_url_with_query([("sort", "name")])?`.
+    ///
+    /// The parameters may be a map, a struct, or a list of key-value pairs.
+    /// Replacing a list parameter such as `tags` also removes `tags[]` and
+    /// `tags[0]`. Returns `None` when the origin is unknown.
+    ///
+    /// # Errors
+    /// Returns an error when the parameters don't serialize to a map or pairs.
+    fn full_url_with_query(&self, query: impl serde::Serialize) -> Result<Option<Uri>, Error>;
+
+    /// Returns the full URL without the named parameters, such as the page
+    /// number when a filter changes. Returns `None` when the origin is unknown.
+    fn full_url_without_query<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Uri>;
+
+    /// Returns whether the path matches a pattern where `*` matches anything,
+    /// as in `request.resembles("admin/*")`.
+    ///
+    /// Leading and trailing slashes don't matter. Write the pattern as
+    /// readable text: it is percent-encoded as browsers encode a path, so
+    /// `café/*` matches `/caf%C3%A9/menu`.
+    fn resembles(&self, pattern: &str) -> bool;
+
+    /// Returns the first value of a header as text, or `None` when it is
+    /// missing or isn't visible ASCII.
+    fn header(&self, name: impl http::header::AsHeaderName) -> Option<&str>;
+
+    /// Returns the token of an `Authorization: Bearer` header, matching the
+    /// scheme in any letter case. An empty token is `None`.
+    fn bearer_token(&self) -> Option<&str>;
+
+    /// Returns the ID that [`request_id`](crate::http::middleware::request_id)
+    /// assigned, or `None` when the request didn't pass through it. An
+    /// incoming `X-Request-Id` header alone is never trusted.
+    fn id(&self) -> Option<&str>;
+
+    /// Returns the media ranges of the `Accept` header, the most preferred
+    /// first.
+    ///
+    /// Ranges are ordered by quality value, then by specificity
+    /// (`text/html` before `text/*` before `*/*`), then by their order in the
+    /// header. Ranges with `q=0` are left out.
+    fn acceptable_types(&self) -> Vec<&str>;
+
+    /// Returns whether the client accepts any of the given types.
+    ///
+    /// A type may be a full type, such as `"text/csv"`, or a short name, such
+    /// as `"csv"`. A request without an `Accept` header accepts anything.
+    fn accepts(&self, types: &[&str]) -> bool;
+
+    /// Returns the type the client prefers among the given types.
+    ///
+    /// A type may be a short name, such as `"json"`. A client asking for a
+    /// more specific version of a type, such as `application/vnd.api+json`
+    /// for `"json"`, prefers that type, and a client whose most preferred
+    /// range is `*/*` prefers the first type listed. Returns `None` when the
+    /// client accepts none of them or sent no `Accept` header.
+    fn prefers<'t>(&self, types: &[&'t str]) -> Option<&'t str>;
+
+    /// Returns whether the client's most preferred type is JSON, such as
+    /// `application/json` or `application/vnd.api+json`.
+    fn wants_json(&self) -> bool;
+
+    /// Returns whether the client expects a JSON response: the route is in the
+    /// `api` route file, the client prefers JSON, or it made an
+    /// `XMLHttpRequest`, other than an Inertia visit, that prefers no type.
+    fn expects_json(&self) -> bool;
+
+    /// Returns whether `X-Requested-With` marks the request as an `XMLHttpRequest`.
+    fn ajax(&self) -> bool;
+
+    /// Returns whether the browser is prefetching the page, from a
+    /// `Purpose`, `Sec-Purpose`, or `X-Moz` header of `prefetch`.
+    fn prefetch(&self) -> bool;
 
     /// Deserializes a captured path parameter of the request's route by name.
     ///
@@ -190,6 +299,17 @@ pub trait RequestExt {
     /// this request. Header and parse failures are returned by the jar's reads.
     #[cfg(feature = "cookies")]
     fn cookies<'processor>(&self, processor: &'processor Processor) -> Result<CookieJar<'processor>, CookieError>;
+
+    /// Returns the value of a request cookie as the browser sent it, decoded,
+    /// verified, or decrypted by the application's cookie [`Processor`].
+    ///
+    /// The processor is resolved from the application's services; without
+    /// one, the default configuration decodes the value. A cookie that fails
+    /// to decode, verify, or decrypt is `None`, as is a malformed `Cookie`
+    /// header. Use [`Self::cookies`] for the whole jar and its errors.
+    /// Available with the `cookies` feature.
+    #[cfg(feature = "cookies")]
+    async fn cookie(&self, name: &str) -> Option<String>;
 
     /// Runs an asynchronous metadata extractor.
     ///
@@ -299,16 +419,138 @@ impl RequestExt for Request {
     }
 
     #[inline]
-    fn client_ip(&self) -> Option<IpAddr> {
-        match self.extensions().get::<RequestMetadata>() {
+    fn ip(&self) -> Option<IpAddr> {
+        let ip = match self.extensions().get::<RequestMetadata>() {
             Some(metadata) => metadata.client_ip(),
             None => self.remote_addr().map(SocketAddr::ip),
-        }
+        };
+        ip.map(|ip| ip.to_canonical())
     }
 
     #[inline]
     fn origin(&self) -> Option<Uri> {
         self.extensions().get::<RequestMetadata>()?.origin()
+    }
+
+    #[inline]
+    fn host(&self) -> Option<&str> {
+        self.authority().map(http::uri::Authority::host)
+    }
+
+    #[inline]
+    fn is_secure(&self) -> bool {
+        self.scheme() == Some(&Scheme::HTTPS)
+    }
+
+    #[inline]
+    fn path(&self) -> &str {
+        self.original_uri().path()
+    }
+
+    fn url(&self) -> Option<Uri> {
+        absolute(self, None)
+    }
+
+    fn full_url(&self) -> Option<Uri> {
+        absolute(self, self.original_uri().query())
+    }
+
+    fn full_url_with_query(&self, query: impl serde::Serialize) -> Result<Option<Uri>, Error> {
+        let query = super::query::Addition::new(query)?.apply(self.original_uri().query());
+        Ok(absolute(self, Some(&query)))
+    }
+
+    fn full_url_without_query<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Uri> {
+        let names: Vec<&str> = names.into_iter().collect();
+        let query = super::query::without(self.original_uri().query(), &names);
+        absolute(self, Some(&query))
+    }
+
+    fn resembles(&self, pattern: &str) -> bool {
+        let path = self.path().trim_matches('/');
+        let pattern = pattern.trim_matches('/');
+        let pattern = utf8_percent_encode(pattern, PATH_TEXT).to_string();
+        glob(pattern.as_bytes(), path.as_bytes())
+    }
+
+    #[inline]
+    fn header(&self, name: impl http::header::AsHeaderName) -> Option<&str> {
+        self.headers().get(name).and_then(|value| value.to_str().ok())
+    }
+
+    fn bearer_token(&self) -> Option<&str> {
+        let (scheme, token) = self.header(http::header::AUTHORIZATION)?.split_once(' ')?;
+        let token = token.trim_start();
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+    }
+
+    #[inline]
+    fn id(&self) -> Option<&str> {
+        self.extensions().get::<RequestId>().and_then(|id| id.0.to_str().ok())
+    }
+
+    #[inline]
+    fn acceptable_types(&self) -> Vec<&str> {
+        accept::acceptable_types(self.headers())
+    }
+
+    fn accepts(&self, types: &[&str]) -> bool {
+        if !self.headers().contains_key(http::header::ACCEPT) {
+            return true;
+        }
+        self.acceptable_types().into_iter().any(|range| {
+            accept::is_wildcard(range)
+                || types
+                    .iter()
+                    .any(|kind| accept::matches(range, &accept::full_type(kind)))
+        })
+    }
+
+    fn prefers<'t>(&self, types: &[&'t str]) -> Option<&'t str> {
+        self.acceptable_types().into_iter().find_map(|range| {
+            if accept::is_wildcard(range) {
+                return types.first().copied();
+            }
+            types.iter().copied().find(|kind| {
+                let kind = accept::full_type(kind);
+                accept::matches(range, &kind) || accept::matches(&kind, range)
+            })
+        })
+    }
+
+    #[inline]
+    fn wants_json(&self) -> bool {
+        self.acceptable_types()
+            .first()
+            .is_some_and(|range| accept::is_json(range))
+    }
+
+    fn expects_json(&self) -> bool {
+        let api = context::installed()
+            .as_deref()
+            .and_then(context::Context::route)
+            .is_some_and(|route| route.file() == Some(RouteFile::Api));
+        if api || self.wants_json() {
+            return true;
+        }
+        let accepts_anything = self
+            .acceptable_types()
+            .first()
+            .is_none_or(|range| accept::is_wildcard(range));
+        self.ajax() && self.header("x-inertia").is_none() && accepts_anything
+    }
+
+    #[inline]
+    fn ajax(&self) -> bool {
+        self.header("x-requested-with") == Some("XMLHttpRequest")
+    }
+
+    fn prefetch(&self) -> bool {
+        let sec_purpose = self.header("sec-purpose").and_then(|value| value.split(';').next());
+        [sec_purpose, self.header("purpose"), self.header("x-moz")]
+            .into_iter()
+            .flatten()
+            .any(|value| value.trim().eq_ignore_ascii_case("prefetch"))
     }
 
     fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
@@ -349,6 +591,14 @@ impl RequestExt for Request {
         CookieJar::open(self, processor)
     }
 
+    #[cfg(feature = "cookies")]
+    async fn cookie(&self, name: &str) -> Option<String> {
+        match crate::service::<Processor>().await {
+            Ok(processor) => super::cookies::read(self, &processor, name),
+            Err(_) => super::cookies::read(self, &Processor::from(super::cookies::ProcessorConfig::default()), name),
+        }
+    }
+
     #[inline]
     async fn extract_head<'r, E>(&'r self) -> Result<E, E::Error>
     where
@@ -383,4 +633,58 @@ impl RequestExt for Request {
         let body = std::mem::take(self.body_mut());
         E::from_body(self, body, options).await
     }
+}
+
+/// The request ID that [`request_id`](crate::http::middleware::request_id) assigned.
+#[derive(Clone, Debug)]
+pub(crate) struct RequestId(pub(crate) http::HeaderValue);
+
+/// Characters a browser percent-encodes in a path, besides non-ASCII ones.
+const PATH_TEXT: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+/// Builds an absolute URL on the request's origin from its original path.
+fn absolute(request: &Request, query: Option<&str>) -> Option<Uri> {
+    let origin = request.origin()?;
+    let path = request.path();
+    let path_and_query = match query {
+        Some(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path.to_owned(),
+    };
+    Uri::builder()
+        .scheme(origin.scheme()?.clone())
+        .authority(origin.authority()?.clone())
+        .path_and_query(path_and_query)
+        .build()
+        .ok()
+}
+
+/// Matches `text` against a pattern in which `*` matches any run of bytes.
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    let mut backtrack: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if p < pattern.len() && pattern[p] == b'*' {
+            backtrack = Some((p, t));
+            p += 1;
+        } else if p < pattern.len() && pattern[p] == text[t] {
+            p += 1;
+            t += 1;
+        } else if let Some((star, matched)) = backtrack {
+            p = star + 1;
+            t = matched + 1;
+            backtrack = Some((star, matched + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&byte| byte == b'*')
 }

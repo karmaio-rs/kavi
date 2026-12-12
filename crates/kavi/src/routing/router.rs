@@ -1,5 +1,6 @@
 use std::{panic::Location, rc::Rc};
 
+use super::RouteFile;
 use super::{
     BuildError, Domain, MissingService, ParamFields, ParamsKind, Pattern, PatternError, Resource, ResourceRoutes,
     Route, RouteGroup, RouteProblem, RoutingTable,
@@ -368,6 +369,7 @@ impl Router {
                 constraints: &[],
                 chain: &table_chain,
                 scoped_bindings: ScopedBindings::default(),
+                file: None,
             },
         );
 
@@ -421,6 +423,8 @@ pub(super) struct Inherited<'a> {
     /// The middleware chain wrapping the scope.
     pub(super) chain: &'a [usize],
     pub(super) scoped_bindings: ScopedBindings,
+    /// The route file the scope belongs to.
+    pub(super) file: Option<RouteFile>,
 }
 
 /// Walks one worker's declarations, binding handlers and describing routes.
@@ -500,6 +504,7 @@ impl Compiler<'_> {
             params: route.params,
             middleware,
             scoped_bindings: route.scoped_bindings.unwrap_or(scope.scoped_bindings),
+            file: scope.file,
             location: route.location,
         };
         self.routes.push((spec, endpoint));
@@ -540,6 +545,7 @@ impl Compiler<'_> {
                 constraints: &constraints,
                 chain: &chain,
                 scoped_bindings: settings.scoped_bindings.unwrap_or(scope.scoped_bindings),
+                file: settings.file.or(scope.file),
             },
         );
     }

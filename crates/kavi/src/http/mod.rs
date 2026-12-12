@@ -62,7 +62,10 @@ pub use extract::Json;
 pub use metadata::MetadataError;
 pub(crate) use metadata::{RequestMetadata, apply_forwarded};
 pub use request::{ConnectionInfo, Peer, RequestExt};
-pub use response::{Disposition, FileResponse, IntoResponse, NoContent, RangePolicy, Redirect};
+pub use response::{
+    Created, Disposition, FileResponse, Html, IntoResponse, NoContent, RangePolicy, Redirect, ResponseExt, Text,
+    WithParts,
+};
 /// A non-canonical reason phrase, set as a response extension.
 ///
 /// Insert it into [`Response::extensions_mut`] to send, for example,

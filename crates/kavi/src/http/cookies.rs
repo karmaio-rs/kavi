@@ -170,7 +170,7 @@ fn is_enabled(request: &Request) -> bool {
 
 /// Appends one owned response cookie to the queue the cookie middleware emits.
 #[inline]
-fn queue_cookie(response: &mut Response, cookie: ResponseCookie<'static>) {
+pub(crate) fn queue_cookie(response: &mut Response, cookie: ResponseCookie<'static>) {
     response
         .extensions_mut()
         .get_or_insert_with(PendingCookies::default)

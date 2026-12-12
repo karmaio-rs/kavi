@@ -15,12 +15,12 @@ use super::DispatchFuture;
 ///
 /// ```rust
 /// use kavi::{Error, controller};
-/// use kavi::http::{Request, RequestExt, response::JsonResponse};
+/// use kavi::http::{Json, Request, RequestExt};
 ///
 /// #[controller]
-/// async fn show(request: &mut Request) -> Result<JsonResponse<u64>, Error> {
+/// async fn show(request: &mut Request) -> Result<Json<u64>, Error> {
 ///     let id = request.param::<u64>("id")?;
-///     Ok(JsonResponse(id))
+///     Ok(Json(id))
 /// }
 ///
 /// let mut router = kavi::routing::Router::new();

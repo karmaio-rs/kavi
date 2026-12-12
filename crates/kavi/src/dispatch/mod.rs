@@ -6,7 +6,7 @@
 //!
 //! ```rust,ignore
 //! #[controller]
-//! async fn show(posts: &PostRepository, request: &mut Request) -> Result<JsonResponse<Post>, Error> { todo!() }
+//! async fn show(posts: &PostRepository, request: &mut Request) -> Result<Json<Post>, Error> { todo!() }
 //!
 //! #[middleware]
 //! async fn ensure_role(auth: &Auth, request: &mut Request, next: Next<'_>, role: &Role) -> Result<Response, Error> { todo!() }

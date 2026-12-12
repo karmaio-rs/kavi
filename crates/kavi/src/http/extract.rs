@@ -48,13 +48,15 @@ use super::{
 /// The body is collected and deserialized into `T`.
 /// Pass [`BufferedBodyLimit`] as the extraction options to configure the
 /// collection budget; unit options use 2 MiB.
-/// Use [`crate::http::response::JsonResponse`] to return JSON from a controller.
+/// Return the same type from a controller to respond with JSON; see
+/// [`crate::http::IntoResponse`].
 ///
 /// # Errors
 ///
 /// Returns [`JsonError::WrongContentType`] if the content type is not JSON,
 /// [`JsonError::Body`] if body collection fails, or
 /// [`JsonError::Deserialize`] if deserialization fails.
+#[derive(Clone, Debug)]
 pub struct Json<T>(pub T);
 
 /// Errors produced by the [`Json`] extractor.
@@ -244,7 +246,8 @@ impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Quer
 
 /// Extracts the raw request body as [`bytes::Bytes`].
 ///
-/// This consumes the remaining body. Subsequent body extraction sees an empty
+/// Returned from a controller, it responds with an
+/// `application/octet-stream` body. This consumes the remaining body. Subsequent body extraction sees an empty
 /// body unless application code explicitly replaces it.
 /// Pass [`BufferedBodyLimit`] as the extraction options to configure the
 /// collection budget; unit options use 2 MiB.
@@ -252,6 +255,7 @@ impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Quer
 /// # Errors
 ///
 /// Returns [`BodyError`] if body collection fails.
+#[derive(Clone, Debug)]
 pub struct Bytes(pub bytes::Bytes);
 
 /// Errors produced by the [`Bytes`] extractor.
@@ -280,9 +284,11 @@ impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Bytes {
     }
 }
 
-/// Extracts the request body as a UTF-8 [`String`].
+/// Extracts the request body as a UTF-8 [`String`], or responds with plain text.
 ///
-/// This consumes the remaining body. Subsequent body extraction sees an empty
+/// As a response, `Text` accepts any body, including a streaming one, and
+/// sends it as `text/plain; charset=utf-8`; extraction produces a
+/// `Text<String>`. This consumes the remaining body. Subsequent body extraction sees an empty
 /// body unless application code explicitly replaces it.
 /// Pass [`BufferedBodyLimit`] as the extraction options to configure the
 /// collection budget; unit options use 2 MiB.
@@ -291,7 +297,8 @@ impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Bytes {
 ///
 /// Returns [`TextError::Body`] if body collection fails,
 /// or [`TextError::Utf8`] if the body is not valid UTF-8.
-pub struct Text(pub String);
+#[derive(Clone, Debug)]
+pub struct Text<B = String>(pub B);
 
 /// Errors produced by the [`Text`] extractor.
 #[derive(Debug, thiserror::Error)]

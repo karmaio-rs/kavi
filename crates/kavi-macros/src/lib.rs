@@ -101,7 +101,7 @@ pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ```rust,ignore
 /// #[controller]
-/// pub async fn show(posts: &PostRepository, request: &mut Request) -> Result<JsonResponse<Post>, Error> { todo!() }
+/// pub async fn show(posts: &PostRepository, request: &mut Request) -> Result<Json<Post>, Error> { todo!() }
 ///
 /// route.get("/posts/{id}", posts::show);
 /// ```

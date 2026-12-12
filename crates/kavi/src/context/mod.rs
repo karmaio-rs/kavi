@@ -50,7 +50,7 @@ use std::{
 use crate::{
     Error,
     foundation::AppParts,
-    http::{Method, Uri},
+    http::{Method, RequestContext, Uri},
     routing::{CurrentRoute, Matched},
     services::ScopedCell,
 };
@@ -75,6 +75,8 @@ pub struct Context {
     /// Scoped services built for this unit of work, by binding.
     scoped: RefCell<HashMap<usize, ScopedCell>>,
     values: RefCell<Values>,
+    /// The connection controls that came with the request, until taken.
+    connection: RefCell<Option<RequestContext>>,
 }
 
 /// A description of the request a context belongs to.
@@ -145,7 +147,13 @@ impl Context {
             memos: RefCell::default(),
             scoped: RefCell::default(),
             values: RefCell::default(),
+            connection: RefCell::default(),
         })
+    }
+
+    /// Stores the connection controls that came with this context's request.
+    pub(crate) fn set_connection(&self, connection: RequestContext) {
+        *self.connection.borrow_mut() = Some(connection);
     }
 
     /// Returns the cell holding this unit of work's instance of a scoped binding.
@@ -186,6 +194,32 @@ impl Context {
     pub(crate) fn set_route(&self, matched: Matched) {
         if self.route.set(matched).is_err() {
             unreachable!("a request is routed once");
+        }
+    }
+
+    /// Takes the connection controls that came with this request.
+    ///
+    /// They're present for requests served through
+    /// [`crate::Application::http_service`], until the first call takes them.
+    /// Use them to claim a protocol upgrade, send an informational response
+    /// such as `103 Early Hints`, or close the connection after this exchange.
+    /// Returns `None` outside such a request, or once they were taken.
+    pub fn take_request_context(&self) -> Option<RequestContext> {
+        self.connection.borrow_mut().take()
+    }
+
+    /// Asks the connection to close after this exchange instead of reading another request.
+    ///
+    /// Returns `false` when this context has no connection controls, either
+    /// because the request didn't come through
+    /// [`crate::Application::http_service`] or because they were taken.
+    pub fn close_connection(&self) -> bool {
+        match self.connection.borrow().as_ref() {
+            Some(connection) => {
+                connection.close_connection();
+                true
+            }
+            None => false,
         }
     }
 

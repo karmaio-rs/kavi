@@ -75,7 +75,7 @@ impl RequestMetadata {
             original_uri: request.uri().clone(),
             scheme,
             authority,
-            client_ip: connection.map(|info| info.remote_addr.ip()),
+            client_ip: connection.and_then(|info| info.remote.ip()),
         })
     }
 
@@ -126,11 +126,10 @@ pub(crate) fn apply_forwarded(request: &mut Request, trusted: &impl Fn(IpAddr) -
         request.extensions_mut().insert(metadata);
         return Ok(());
     };
-    let mut peer = connection.remote_addr.ip();
-    if !trusted(peer) {
+    let Some(mut peer) = connection.remote.ip().filter(|peer| trusted(*peer)) else {
         request.extensions_mut().insert(metadata);
         return Ok(());
-    }
+    };
     let mut elements = Vec::new();
     for value in request.headers().get_all("forwarded") {
         let value = value.to_str().map_err(|_| MetadataError::Forwarded)?;

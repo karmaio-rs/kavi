@@ -1,4 +1,4 @@
-use std::{convert::Infallible, future::Future, rc::Rc};
+use std::{future::Future, rc::Rc};
 
 use karmaio::{
     io::IntoOwnedSplit,
@@ -6,14 +6,7 @@ use karmaio::{
 };
 
 use super::{Connection, ConnectionError, ConnectionOutcome, Serve};
-use crate::foundation::application::HeadRepresentation;
-use crate::{
-    Application,
-    http::{
-        Body, ConnectionInfo,
-        body::{Bytes, Frame, HttpBody, IncomingAbort, SizeHint, TrailerHint},
-    },
-};
+use crate::{Application, http::ConnectionInfo};
 
 /// Configures plain HTTP/1 connection drivers for an assembled application.
 ///
@@ -93,7 +86,7 @@ impl Http1Server {
         application: Rc<Application>,
     ) -> Connection<impl Future<Output = Result<ConnectionOutcome<I::ReadHalf, I::WriteHalf>, ConnectionError>> + use<I>>
     {
-        self.protocol.serve_connection(io, service(application, info))
+        self.protocol.serve_connection(io, application.http_service(info))
     }
 
     /// Constructs a native TCP driver and reads actual socket addresses.
@@ -118,11 +111,7 @@ impl Http1Server {
             > + use<>,
         >,
     > {
-        let info = ConnectionInfo {
-            remote_addr: io.peer_addr()?,
-            local_addr: io.local_addr()?,
-            scheme: crate::http::uri::Scheme::HTTP,
-        };
+        let info = ConnectionInfo::tcp(io.peer_addr()?, io.local_addr()?);
         Ok(self.tcp_with_info(io, info, application))
     }
 
@@ -134,7 +123,7 @@ impl Http1Server {
         info: ConnectionInfo,
         application: Rc<Application>,
     ) -> Connection<impl Future<Output = TcpOutcome> + use<>> {
-        self.protocol.serve_connection(io, service(application, info))
+        self.protocol.serve_connection(io, application.http_service(info))
     }
 }
 
@@ -142,57 +131,3 @@ pub(super) type TcpOutcome = Result<
     ConnectionOutcome<<TcpStream as IntoOwnedSplit>::ReadHalf, <TcpStream as IntoOwnedSplit>::WriteHalf>,
     ConnectionError,
 >;
-
-fn service(
-    application: Rc<Application>,
-    info: ConnectionInfo,
-) -> impl vakya::service::Service<
-    http::Request<vakya::body::Incoming>,
-    Response = http::Response<WireBody>,
-    Error = Infallible,
-> {
-    vakya::service::service_fn(async move |request: http::Request<vakya::body::Incoming>| {
-        let head = request.method() == http::Method::HEAD;
-        let (parts, incoming) = request.into_parts();
-        let control = IncomingAbort::default();
-        let body = Body::from_incoming(incoming, control.clone());
-        let mut request = http::Request::from_parts(parts, body);
-        request.extensions_mut().insert(info.clone());
-        request.extensions_mut().insert(control);
-        let response = application.handle(request).await;
-        let representation = if head {
-            response.extensions().get::<HeadRepresentation>().copied()
-        } else {
-            None
-        };
-        Ok(response.map(|body| WireBody { body, representation }))
-    })
-}
-
-// Vakya needs representation hints after public HEAD payload suppression.
-// Its metadata-only HEAD path never polls this producer.
-struct WireBody {
-    body: Body,
-    representation: Option<HeadRepresentation>,
-}
-impl HttpBody for WireBody {
-    type Data = Bytes;
-    type Error = ConnectionError;
-    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Self::Error> {
-        self.body.next_frame().await
-    }
-    fn size_hint(&self) -> SizeHint {
-        self.representation
-            .map_or_else(|| self.body.size_hint(), |value| value.size)
-    }
-    fn trailer_hint(&self) -> TrailerHint {
-        self.representation
-            .map_or_else(|| self.body.trailer_hint(), |value| value.trailers)
-    }
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-    fn recycle(&mut self, data: Bytes) {
-        self.body.recycle(data);
-    }
-}

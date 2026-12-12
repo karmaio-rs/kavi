@@ -374,11 +374,7 @@ where
 }
 
 fn connection_info(io: &TcpStream) -> io::Result<ConnectionInfo> {
-    Ok(ConnectionInfo {
-        remote_addr: io.peer_addr()?,
-        local_addr: io.local_addr()?,
-        scheme: http::uri::Scheme::HTTP,
-    })
+    Ok(ConnectionInfo::tcp(io.peer_addr()?, io.local_addr()?))
 }
 
 async fn drive_tcp(driver: impl Future<Output = TcpOutcome>) -> ConnectionResult {

@@ -17,18 +17,79 @@ use super::cookies::{CookieError, CookieJar, Processor};
 
 /// Transport-level connection metadata.
 ///
-/// Supplied from the accepted socket by [`crate::foundation::server`] and retained in
-/// [`http::Extensions`]. Proxy metadata does not change these transport facts.
-/// Accessed via [`RequestExt`] methods. The required `scheme` field must reflect
-/// the actual transport rather than a request URI or forwarding header.
-#[derive(Clone, Debug)]
+/// Whoever accepts a connection supplies it once per connection, usually
+/// through [`crate::Application::http_service`], and the application keeps it
+/// in [`http::Extensions`]. Proxy metadata never changes these transport facts.
+/// Read it through [`RequestExt`] methods. The `scheme` must describe the actual
+/// transport (`https` only when this process terminated TLS), never a request
+/// URI or a forwarding header.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionInfo {
-    /// The remote peer's socket address.
-    pub remote_addr: SocketAddr,
-    /// The local socket address.
-    pub local_addr: SocketAddr,
-    /// The actual accepted transport's scheme, independent of proxy headers.
+    /// The remote end of the connection.
+    pub remote: Peer,
+    /// The local end of the connection.
+    pub local: Peer,
+    /// The actual transport's scheme, independent of proxy headers.
     pub scheme: Scheme,
+}
+
+impl ConnectionInfo {
+    /// Describes a connection with explicit peers and transport scheme.
+    #[inline]
+    pub fn new(remote: Peer, local: Peer, scheme: Scheme) -> Self {
+        Self { remote, local, scheme }
+    }
+
+    /// Describes a plaintext TCP connection.
+    #[inline]
+    pub fn tcp(remote: SocketAddr, local: SocketAddr) -> Self {
+        Self::new(Peer::Tcp(remote), Peer::Tcp(local), Scheme::HTTP)
+    }
+
+    /// Describes a plaintext connection over a Unix domain socket.
+    #[inline]
+    pub fn unix() -> Self {
+        Self::new(Peer::Unix, Peer::Unix, Scheme::HTTP)
+    }
+
+    /// Describes an in-process connection, such as a test harness or a pipe.
+    #[inline]
+    pub fn memory() -> Self {
+        Self::new(Peer::Memory, Peer::Memory, Scheme::HTTP)
+    }
+}
+
+/// One end of a connection.
+///
+/// Only TCP ends have socket addresses. A peer without an IP address is never
+/// trusted by IP-based proxy policies, so forwarding headers from it are
+/// ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Peer {
+    /// A TCP socket address.
+    Tcp(SocketAddr),
+    /// A Unix domain socket.
+    Unix,
+    /// An in-process transport with no address.
+    Memory,
+}
+
+impl Peer {
+    /// Returns the socket address of a TCP peer.
+    #[inline]
+    pub fn socket_addr(&self) -> Option<&SocketAddr> {
+        match self {
+            Self::Tcp(address) => Some(address),
+            Self::Unix | Self::Memory => None,
+        }
+    }
+
+    /// Returns the IP address of a TCP peer.
+    #[inline]
+    pub fn ip(&self) -> Option<IpAddr> {
+        self.socket_addr().map(SocketAddr::ip)
+    }
 }
 
 /// Request-specific metadata and extraction helpers for the standard HTTP request.
@@ -42,10 +103,12 @@ pub struct ConnectionInfo {
 /// synthetic requests. Effective metadata storage remains internal.
 #[allow(async_fn_in_trait)]
 pub trait RequestExt {
-    /// Returns the remote peer's socket address, if known.
+    /// Returns the remote TCP peer's socket address, if known.
+    ///
+    /// Unix-socket and in-memory connections have no socket address.
     fn remote_addr(&self) -> Option<&SocketAddr>;
 
-    /// Returns the local socket address, if known.
+    /// Returns the local TCP socket address, if known.
     fn local_addr(&self) -> Option<&SocketAddr>;
 
     /// Returns the effective scheme, honoring explicitly trusted captured metadata.
@@ -199,12 +262,12 @@ pub trait RequestExt {
 impl RequestExt for Request {
     #[inline]
     fn remote_addr(&self) -> Option<&SocketAddr> {
-        self.extensions().get::<ConnectionInfo>().map(|info| &info.remote_addr)
+        self.extensions().get::<ConnectionInfo>()?.remote.socket_addr()
     }
 
     #[inline]
     fn local_addr(&self) -> Option<&SocketAddr> {
-        self.extensions().get::<ConnectionInfo>().map(|info| &info.local_addr)
+        self.extensions().get::<ConnectionInfo>()?.local.socket_addr()
     }
 
     #[inline]

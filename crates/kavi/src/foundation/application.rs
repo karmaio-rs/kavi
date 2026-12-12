@@ -13,7 +13,8 @@ use crate::{
     context::{self, Context, RequestInfo},
     dispatch::{DispatchFuture, ErasedController, ErasedMiddleware, Next, Terminal},
     http::{
-        Body, HeaderValue, MetadataError, Method, Request, RequestExt, RequestMetadata, Response, StatusCode,
+        Body, HeaderValue, MetadataError, Method, Request, RequestContext, RequestExt, RequestMetadata, Response,
+        StatusCode,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
     },
@@ -132,7 +133,12 @@ impl Application {
     /// The request's [`Context`] is installed around every poll of dispatch.
     /// When the response body streams, the context stays installed around each
     /// of its reads and lives until the body ends or is dropped.
-    pub async fn handle(&self, mut request: Request) -> Response {
+    pub async fn handle(&self, request: Request) -> Response {
+        self.respond(request, None).await
+    }
+
+    /// Handles one request, keeping its connection controls in its context.
+    pub(super) async fn respond(&self, mut request: Request, connection: Option<RequestContext>) -> Response {
         let head = request.method() == Method::HEAD;
         let metadata = capture_metadata(&mut request);
         let info = RequestInfo::new(
@@ -141,6 +147,9 @@ impl Application {
             request.origin(),
         );
         let context = Context::new(Rc::clone(&self.parts), Some(info));
+        if let Some(connection) = connection {
+            context.set_connection(connection);
+        }
         let mut response = context::within(&context, self.run(&mut request, metadata, &context)).await;
         response.body_mut().bind_context(&context);
         if head {

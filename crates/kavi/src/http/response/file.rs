@@ -40,8 +40,7 @@ use http::{
     HeaderName, HeaderValue, Method, StatusCode,
     header::{
         ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
-        CONTENT_TYPE, ETAG, IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, LAST_MODIFIED,
-        RANGE,
+        CONTENT_TYPE, ETAG, LAST_MODIFIED, RANGE,
     },
 };
 use karmaio::fs::Metadata;
@@ -51,7 +50,11 @@ use vakya::body::FileBody;
 
 use crate::{
     Error,
-    http::{Body, Request, Response, response::IntoResponse},
+    http::{
+        Body, Request, Response,
+        conditional::{Conditions, is_entity_tag},
+        response::IntoResponse,
+    },
 };
 
 use super::{Pending, StatusFixed};
@@ -265,7 +268,7 @@ impl File {
     /// [`Self::no_etag`] to omit the header entirely.
     pub fn etag(mut self, etag: impl AsRef<str>) -> Self {
         let etag = etag.as_ref().trim();
-        self.etag = match parse_etag(etag).and(HeaderValue::from_str(etag).ok()) {
+        self.etag = match is_entity_tag(etag).then(|| HeaderValue::from_str(etag).ok()).flatten() {
             Some(value) => EtagMode::Explicit(value),
             None => EtagMode::Invalid,
         };
@@ -376,7 +379,7 @@ impl File {
             None
         };
 
-        if let Some(status) = evaluate_preconditions(request, etag.as_ref(), modified) {
+        if let Some(status) = request.conditions.evaluate(etag.as_ref(), modified) {
             return conditional_response(status, etag, last_modified, cache_control);
         }
 
@@ -385,9 +388,9 @@ impl File {
         let mut body_len = len;
         let mut content_range = None;
 
-        if request.method == Method::GET
+        if *request.conditions.method() == Method::GET
             && range_policy == RangePolicy::Single
-            && if_range_matches(request, etag.as_ref(), modified)
+            && request.conditions.range_applies(etag.as_ref(), modified)
             && let Some(range) = &request.range
         {
             match parse_range(range, len) {
@@ -407,7 +410,7 @@ impl File {
         let scriptable = is_scriptable(&content_type);
         let content_type = mime_header(&content_type);
 
-        let body = if request.method == Method::HEAD {
+        let body = if *request.conditions.method() == Method::HEAD {
             Body::empty()
         } else {
             match FileBody::from_range(file, start, body_len).map(|body| body.with_chunk_size(chunk_size)) {
@@ -502,26 +505,15 @@ struct BusyHandle;
 /// A captured request relevant to file semantics.
 #[derive(Clone, Debug)]
 struct RequestSnapshot {
-    method: Method,
-    if_match: Vec<HeaderValue>,
-    if_unmodified_since: Option<HeaderValue>,
-    if_none_match: Vec<HeaderValue>,
-    if_modified_since: Option<HeaderValue>,
-    if_range: Option<HeaderValue>,
+    conditions: Conditions,
     range: Option<HeaderValue>,
 }
 
 impl RequestSnapshot {
     fn from_request(request: &Request) -> Self {
-        let headers = request.headers();
         Self {
-            method: request.method().clone(),
-            if_match: headers.get_all(IF_MATCH).iter().cloned().collect(),
-            if_unmodified_since: headers.get(IF_UNMODIFIED_SINCE).cloned(),
-            if_none_match: headers.get_all(IF_NONE_MATCH).iter().cloned().collect(),
-            if_modified_since: headers.get(IF_MODIFIED_SINCE).cloned(),
-            if_range: headers.get(IF_RANGE).cloned(),
-            range: headers.get(RANGE).cloned(),
+            conditions: Conditions::from_request(request),
+            range: request.headers().get(RANGE).cloned(),
         }
     }
 }
@@ -574,174 +566,6 @@ fn format_http_date(time: SystemTime) -> Option<HeaderValue> {
         return None;
     }
     HeaderValue::from_str(&httpdate::fmt_http_date(time)).ok()
-}
-
-fn timestamp_second(time: SystemTime) -> Option<i64> {
-    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    i64::try_from(seconds).ok()
-}
-
-fn parse_http_date(value: &HeaderValue) -> Option<i64> {
-    let text = value.to_str().ok()?;
-    let time = httpdate::parse_http_date(text).ok()?;
-    timestamp_second(time)
-}
-
-fn evaluate_preconditions(
-    request: &RequestSnapshot,
-    etag: Option<&HeaderValue>,
-    modified: Option<SystemTime>,
-) -> Option<StatusCode> {
-    if !request.if_match.is_empty() {
-        if !if_match_matches(&request.if_match, etag) {
-            return Some(StatusCode::PRECONDITION_FAILED);
-        }
-    } else if let Some(value) = &request.if_unmodified_since
-        && let (Some(modified), Some(date)) = (modified.and_then(timestamp_second), parse_http_date(value))
-        && modified > date
-    {
-        return Some(StatusCode::PRECONDITION_FAILED);
-    }
-
-    if !request.if_none_match.is_empty() {
-        if if_none_match_matches(&request.if_none_match, etag) {
-            return Some(if is_get_or_head(request) {
-                StatusCode::NOT_MODIFIED
-            } else {
-                StatusCode::PRECONDITION_FAILED
-            });
-        }
-    } else if is_get_or_head(request)
-        && let Some(value) = &request.if_modified_since
-        && let (Some(modified), Some(date)) = (modified.and_then(timestamp_second), parse_http_date(value))
-        && modified <= date
-    {
-        return Some(StatusCode::NOT_MODIFIED);
-    }
-
-    None
-}
-
-fn is_get_or_head(request: &RequestSnapshot) -> bool {
-    request.method == Method::GET || request.method == Method::HEAD
-}
-
-fn if_match_matches(values: &[HeaderValue], etag: Option<&HeaderValue>) -> bool {
-    match parse_etag_headers(values) {
-        EtagCondition::Any => true,
-        EtagCondition::Invalid => false,
-        EtagCondition::List(tags) => {
-            let Some(etag) = etag.and_then(|value| value.to_str().ok()).and_then(parse_etag) else {
-                return false;
-            };
-            tags.iter()
-                .any(|tag| !tag.weak && !etag.weak && tag.opaque == etag.opaque)
-        }
-    }
-}
-
-fn if_none_match_matches(values: &[HeaderValue], etag: Option<&HeaderValue>) -> bool {
-    match parse_etag_headers(values) {
-        EtagCondition::Any => true,
-        EtagCondition::Invalid => false,
-        EtagCondition::List(tags) => {
-            let Some(etag) = etag.and_then(|value| value.to_str().ok()).and_then(parse_etag) else {
-                return false;
-            };
-            tags.iter().any(|tag| tag.opaque == etag.opaque)
-        }
-    }
-}
-
-/// The combined value of an `If-Match` or `If-None-Match` field.
-enum EtagCondition<'a> {
-    Any,
-    List(Vec<EntityTag<'a>>),
-    Invalid,
-}
-
-fn parse_etag_headers(values: &[HeaderValue]) -> EtagCondition<'_> {
-    if values.len() == 1 && values[0].to_str().ok().is_some_and(|text| text.trim() == "*") {
-        return EtagCondition::Any;
-    }
-    let mut tags = Vec::new();
-    for value in values {
-        let Ok(text) = value.to_str() else {
-            return EtagCondition::Invalid;
-        };
-        let Some(parsed) = parse_etag_list(text) else {
-            return EtagCondition::Invalid;
-        };
-        tags.extend(parsed);
-    }
-    if tags.is_empty() {
-        EtagCondition::Invalid
-    } else {
-        EtagCondition::List(tags)
-    }
-}
-
-fn if_range_matches(request: &RequestSnapshot, etag: Option<&HeaderValue>, modified: Option<SystemTime>) -> bool {
-    let Some(value) = &request.if_range else {
-        return true;
-    };
-    let Ok(text) = value.to_str() else {
-        return false;
-    };
-    let text = text.trim();
-    if text.starts_with('"') || text.starts_with("W/") {
-        let Some(etag) = etag.and_then(|value| value.to_str().ok()).and_then(parse_etag) else {
-            return false;
-        };
-        return parse_etag(text).is_some_and(|tag| !tag.weak && !etag.weak && tag.opaque == etag.opaque);
-    }
-    let Some(date) = parse_http_date(value) else {
-        return false;
-    };
-    modified.and_then(timestamp_second) == Some(date)
-}
-
-struct EntityTag<'a> {
-    weak: bool,
-    opaque: &'a str,
-}
-
-fn parse_etag_list(text: &str) -> Option<Vec<EntityTag<'_>>> {
-    let mut tags = Vec::new();
-    let mut rest = text;
-    loop {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        let (tag, next) = parse_etag_prefix(rest)?;
-        tags.push(tag);
-        rest = next.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        rest = rest.strip_prefix(',')?;
-    }
-    (!tags.is_empty()).then_some(tags)
-}
-
-fn parse_etag(text: &str) -> Option<EntityTag<'_>> {
-    let (tag, rest) = parse_etag_prefix(text.trim())?;
-    rest.trim().is_empty().then_some(tag)
-}
-
-fn parse_etag_prefix(text: &str) -> Option<(EntityTag<'_>, &str)> {
-    let (weak, rest) = match text.strip_prefix("W/") {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    };
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    let opaque = &rest[..end];
-    if opaque.chars().any(|c| c == '"' || c == '\u{7f}' || (c as u32) < 0x20) {
-        return None;
-    }
-    Some((EntityTag { weak, opaque }, &rest[end + 1..]))
 }
 
 enum RangeOutcome {

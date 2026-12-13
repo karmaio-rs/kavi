@@ -29,6 +29,7 @@
 
 mod config;
 pub(crate) mod drivers;
+mod middleware;
 mod path;
 mod store;
 
@@ -39,6 +40,7 @@ use serde_json::{Map, Value};
 
 pub use config::{Lottery, SessionConfig, SessionDriver};
 pub use drivers::{SessionDrivers, UnknownDriver};
+pub use middleware::{CookieTooLarge, start_session};
 pub use store::{Identity, MemoryStore, SessionStore};
 
 use crate::{Error, context, crypt::RandomError};
@@ -80,12 +82,54 @@ pub enum Write {
 struct State {
     id: String,
     values: Map<String, Value>,
+    /// Whether the store held the session when the request started.
+    origin: Write,
     /// The ID the session started with, once it has a new one. That ID's
     /// stored data is destroyed when the session is saved.
     replaced: Option<String>,
 }
 
 impl Session {
+    /// Starts a request's session from what the store held, adding a CSRF token when it has none.
+    pub(crate) fn start(id: String, values: Map<String, Value>, origin: Write) -> Result<Self, RandomError> {
+        let mut state = State {
+            id,
+            values,
+            origin,
+            replaced: None,
+        };
+        if path::get(&state.values, TOKEN).is_none_or(Value::is_null) {
+            let token = crate::crypt::random_alphanumeric(ID_LENGTH)?;
+            state.put(TOKEN, Value::String(token));
+        }
+        Ok(Self {
+            state: Rc::new(RefCell::new(state)),
+        })
+    }
+
+    /// Ages the flash data and returns what to store once the request is handled.
+    pub(crate) fn save(&self) -> Saved {
+        let mut state = self.state.borrow_mut();
+        for key in state.flash_keys(FLASH_OLD) {
+            path::forget(&mut state.values, &key);
+        }
+        let new = state.flash_keys(FLASH_NEW);
+        state.put(FLASH_OLD, Value::from(new));
+        state.put(FLASH_NEW, Value::Array(Vec::new()));
+        let destroy = state.replaced.take();
+        Saved {
+            id: state.id.clone(),
+            values: state.values.clone(),
+            write: if destroy.is_some() { Write::New } else { state.origin },
+            destroy,
+        }
+    }
+
+    /// Records the last page the session visited.
+    pub(crate) fn set_previous_url(&self, url: &str) {
+        self.state.borrow_mut().put(PREVIOUS_URL, Value::String(url.to_owned()));
+    }
+
     /// Returns the session's ID.
     ///
     /// The ID lasts across requests until [`Self::regenerate`] or
@@ -305,6 +349,16 @@ impl fmt::Debug for Session {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Session").finish_non_exhaustive()
     }
+}
+
+/// A session as the middleware stores it once the request is handled.
+pub(crate) struct Saved {
+    pub(crate) id: String,
+    pub(crate) values: Map<String, Value>,
+    /// [`Write::New`] once the session has a new ID, which the store has never seen.
+    pub(crate) write: Write,
+    /// The stored ID to destroy, because the session has a new ID.
+    pub(crate) destroy: Option<String>,
 }
 
 fn push_unique(keys: &mut Vec<String>, key: &str) {

@@ -205,7 +205,6 @@ pub(crate) trait ErasedStore {
         write: Write,
     ) -> LocalFuture<'a, Result<(), Error>>;
     fn destroy<'a>(&'a self, id: &'a str) -> LocalFuture<'a, Result<(), Error>>;
-    fn destroy_others<'a>(&'a self, user_id: &'a Value, except: &'a str) -> LocalFuture<'a, Result<(), Error>>;
     fn collect_garbage(&self, lifetime: Duration) -> LocalFuture<'_, Result<(), Error>>;
 }
 
@@ -227,10 +226,6 @@ impl<S: SessionStore> ErasedStore for S {
 
     fn destroy<'a>(&'a self, id: &'a str) -> LocalFuture<'a, Result<(), Error>> {
         Box::pin(SessionStore::destroy(self, id))
-    }
-
-    fn destroy_others<'a>(&'a self, user_id: &'a Value, except: &'a str) -> LocalFuture<'a, Result<(), Error>> {
-        Box::pin(SessionStore::destroy_others(self, user_id, except))
     }
 
     fn collect_garbage(&self, lifetime: Duration) -> LocalFuture<'_, Result<(), Error>> {

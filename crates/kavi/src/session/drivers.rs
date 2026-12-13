@@ -1,5 +1,7 @@
 //! Choosing the session driver: the built-in ones and those packages register.
 
+use std::rc::Rc;
+
 use super::{
     SessionConfig, SessionDriver,
     store::{ErasedStore, FileStore, MemoryStore, SessionStore},
@@ -24,7 +26,7 @@ pub(crate) enum BackendKind {
     /// The session lives in its encrypted cookie.
     Cookie,
     /// The session lives in a store, and its cookie holds the ID.
-    Store(Box<dyn ErasedStore>),
+    Store(Rc<dyn ErasedStore>),
 }
 
 impl SessionBackend {
@@ -103,7 +105,7 @@ impl SessionDrivers<'_, '_> {
             .singleton_with::<SessionBackend>(async |resolver| {
                 let store = resolver.owned::<F::Service>().await?;
                 let (session, app) = configs(resolver.config())?;
-                SessionBackend::new(BackendKind::Store(Box::new(store)), session, app)
+                SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
             });
         self
     }
@@ -143,7 +145,7 @@ pub(crate) fn register(services: &mut Registrar<'_>) {
             services.singleton_with::<SessionBackend>(async |resolver| {
                 let (session, app) = configs(resolver.config())?;
                 let store = FileStore::new(session.files_path(app));
-                SessionBackend::new(BackendKind::Store(Box::new(store)), session, app)
+                SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
             });
         }
         SessionDriver::Memory => {
@@ -151,7 +153,7 @@ pub(crate) fn register(services: &mut Registrar<'_>) {
             services.singleton_with::<SessionBackend>(async |resolver| {
                 let store = resolver.owned::<MemoryStore>().await?;
                 let (session, app) = configs(resolver.config())?;
-                SessionBackend::new(BackendKind::Store(Box::new(store)), session, app)
+                SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
             });
         }
         SessionDriver::Custom(name) => {

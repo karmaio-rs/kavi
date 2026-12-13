@@ -211,6 +211,9 @@ pub async fn service<T: ?Sized + 'static>() -> Result<ServiceRef<T>, Error> {
 /// Implemented by the factories `#[kavi::singleton]`, `#[kavi::scoped]`, and
 /// `#[kavi::shared]` generate. Register one with [`Registrar::add`].
 pub trait Factory: 'static {
+    /// The service the factory builds.
+    type Service: ?Sized + 'static;
+
     /// Describes the binding this factory registers.
     #[doc(hidden)]
     fn descriptor(self) -> Descriptor;

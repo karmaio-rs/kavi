@@ -422,6 +422,8 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
         #(#configuration)*
         #[automatically_derived]
         impl #factory_impl #path::services::Factory for #adapter #type_generics #factory_where {
+            type Service = #service;
+
             fn descriptor(self) -> #path::services::Descriptor {
                 #descriptor
             }

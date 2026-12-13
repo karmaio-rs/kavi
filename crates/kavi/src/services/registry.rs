@@ -153,6 +153,16 @@ impl<'a> Resolver<'a> {
         self.services.resolve::<T>(key, self.resolution).await
     }
 
+    /// Resolves the service registered for `T` as an owned handle, which may
+    /// outlive the closure.
+    ///
+    /// # Errors
+    /// Returns the errors [`Self::get`] does.
+    pub async fn owned<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
+        let key = self.services.key_of::<T>()?;
+        self.services.owned_with::<T>(key, self.resolution).await
+    }
+
     /// Returns the loaded configuration.
     #[inline]
     pub fn config(&self) -> &'a Config {
@@ -308,7 +318,11 @@ impl Services {
     /// Returns an error when nothing registers `T`, or when building it fails.
     pub async fn owned<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
         let key = self.key_of::<T>()?;
-        let exposure = self.exposure(self.table.keys[key].binding, Resolution::ROOT).await?;
+        self.owned_with::<T>(key, Resolution::ROOT).await
+    }
+
+    async fn owned_with<T: ?Sized + 'static>(&self, key: usize, resolution: Resolution<'_>) -> Result<ServiceRef<T>, Error> {
+        let exposure = self.exposure(self.table.keys[key].binding, resolution).await?;
         let found = match &exposure {
             Exposure::Borrowed(exposed) => exposed.get(TypeId::of::<T>()).and_then(ServiceRef::from_exposure),
             Exposure::Scoped(cell) => cell

@@ -415,6 +415,8 @@ fn register_framework(services: &mut Registrar<'_>) {
     {
         services.instance(encrypter);
     }
+    #[cfg(feature = "session")]
+    crate::session::drivers::register(services);
     let _ = services;
 }
 

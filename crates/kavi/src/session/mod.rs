@@ -28,7 +28,9 @@
 //! change somewhere else, such as a database.
 
 mod config;
+pub(crate) mod drivers;
 mod path;
+mod store;
 
 use std::{cell::RefCell, fmt, rc::Rc};
 
@@ -36,6 +38,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 pub use config::{Lottery, SessionConfig, SessionDriver};
+pub use drivers::{SessionDrivers, UnknownDriver};
+pub use store::{Identity, MemoryStore, SessionStore};
 
 use crate::{Error, context, crypt::RandomError};
 

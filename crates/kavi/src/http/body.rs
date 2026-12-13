@@ -257,6 +257,22 @@ impl Body {
         self.retained = retained;
     }
 
+    /// Returns the whole payload when it is already in memory and unread.
+    ///
+    /// An empty body yields an empty slice, and an unread single segment
+    /// yields its bytes. Streaming, file, and partially read bodies yield
+    /// `None`.
+    pub(crate) fn buffered(&self) -> Option<&[u8]> {
+        if self.done || self.consumed > 0 {
+            return None;
+        }
+        match &self.inner {
+            BodyKind::Empty => Some(&[]),
+            BodyKind::Full(Some(bytes)) => Some(bytes),
+            _ => None,
+        }
+    }
+
     /// Keeps a request's context installed while this body is read.
     ///
     /// A complete body, one that is empty or a single buffered segment, runs no

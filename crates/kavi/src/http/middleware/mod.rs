@@ -11,6 +11,7 @@
 //! Dispatch concurrency ends when a response is produced, independently of body
 //! transmission and connection admission.
 
+mod cache;
 mod cross_origin;
 mod limits;
 mod proxy;
@@ -23,6 +24,7 @@ mod security;
 mod timeout;
 
 pub use crate::http::body::BodyLimitExceeded;
+pub use cache::{CacheOptions, cache_headers};
 pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
 pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
 pub use proxy::{ProxyOptions, trusted_proxies};

@@ -178,6 +178,15 @@ pub(crate) fn queue_cookie(response: &mut Response, cookie: ResponseCookie<'stat
         .insert(cookie);
 }
 
+/// Reports whether the response has cookies queued for the cookie middleware.
+#[inline]
+pub(crate) fn has_pending(response: &Response) -> bool {
+    response
+        .extensions()
+        .get::<PendingCookies>()
+        .is_some_and(|pending| pending.0.iter().next().is_some())
+}
+
 /// Emits queued response cookies and removes the queue.
 ///
 /// Existing `Set-Cookie` fields are preserved. An invalid generated header

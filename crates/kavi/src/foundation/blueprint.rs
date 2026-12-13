@@ -14,7 +14,9 @@ use crate::{
     services::{ErasedProvider, Services, SharedValue, Table},
 };
 
-use super::{Application, Errors, MiddlewareStack, application::AppParts, configure::Booted, host::ErasedHost};
+use super::{
+    Application, Background, Errors, MiddlewareStack, application::AppParts, configure::Booted, host::ErasedHost,
+};
 
 /// A prepared application, shared by every worker of the process.
 ///
@@ -179,6 +181,7 @@ impl Blueprint {
                 routes,
                 errors: Arc::clone(&inner.errors),
                 services: Rc::clone(services),
+                background: Background::default(),
             },
             middleware,
         ))

@@ -6,7 +6,8 @@
 //! the workers, and waits until every worker has built its application before
 //! any host starts serving. It then runs every host on every worker until
 //! SIGTERM or Ctrl+C, a host failure, or a worker failure starts stopping.
-//! Each worker drains its hosts and shuts its own services down; the main
+//! Each worker drains its hosts and its background work, then shuts its own
+//! services down; the main
 //! thread then shuts the shared services down and returns the exit code.
 
 use std::{
@@ -16,7 +17,7 @@ use std::{
     rc::Rc,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use karmaio::{
@@ -347,7 +348,24 @@ async fn work(index: usize, shared: Shared) {
                 }
             }
         });
-        join_all(runs.collect()).await;
+        // Background work stops being admitted as soon as stopping starts,
+        // and may use what remains of the grace period once hosts drain.
+        let stopped_at = std::cell::Cell::new(None);
+        let watch_stop = async {
+            stop.requested().await;
+            application.close_background();
+            stopped_at.set(Some(Instant::now()));
+            std::future::pending::<()>().await;
+        };
+        karmaio::select! {
+            biased;
+            () = join_all(runs.collect()) => {},
+            () = watch_stop => {},
+        }
+        let deadline = stopped_at.get().unwrap_or_else(Instant::now) + shared.grace;
+        application
+            .drain_background(deadline.saturating_duration_since(Instant::now()))
+            .await;
     }
     application.shutdown().await;
 }

@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
     sync::Arc,
     task::Poll,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
     services::Services,
 };
 
-use super::{Configuration, Errors};
+use super::{Background, Configuration, Errors};
 
 /// An assembled, worker-local application with no listener or runtime ownership.
 ///
@@ -37,7 +38,8 @@ use super::{Configuration, Errors};
 /// panics all reach one [`crate::ErrorHandler`], which reports and renders them before
 /// the response returns through middleware. Original HEAD finalization occurs
 /// after all middleware returns.
-/// Calls can overlap on a worker. The application never spawns tasks.
+/// Calls can overlap on a worker. The application spawns only the
+/// background work that [`crate::task::background`] hands it.
 ///
 /// Every request runs inside its own [`Context`], installed around each poll
 /// of its dispatch and of its streaming response body. [`Self::scope`] runs
@@ -53,6 +55,7 @@ pub(crate) struct AppParts {
     pub(crate) routes: RoutingTable,
     pub(crate) errors: Arc<Errors>,
     pub(crate) services: Rc<Services>,
+    pub(crate) background: Background,
 }
 
 /// Representation hints retained for encoding a payload-free HEAD response.
@@ -100,6 +103,24 @@ impl Application {
     /// own. Calling this again does nothing.
     pub async fn shutdown(&self) {
         self.scope(self.parts.services.shutdown()).await;
+    }
+
+    /// Stops admitting background work and waits up to `grace` for running
+    /// work to finish, then cancels the rest.
+    ///
+    /// Work started with [`crate::task::background`] after this call fails
+    /// with `503 Service Unavailable`. The process kernel calls this once
+    /// serving has stopped, before [`Self::shutdown`], with what remains of
+    /// `APP_SHUTDOWN_TIMEOUT`; an application embedded in another server
+    /// should do the same.
+    pub async fn drain_background(&self, grace: Duration) {
+        let deadline = Instant::now().checked_add(grace).unwrap_or_else(far_future);
+        self.parts.background.drain(deadline).await;
+    }
+
+    /// Stops admitting background work without waiting for running work.
+    pub(crate) fn close_background(&self) {
+        self.parts.background.close();
     }
 
     /// Runs work that isn't a request inside a context of its own.
@@ -250,7 +271,7 @@ impl Application {
 ///
 /// Local pinning supports non-Unpin futures without allocation or unsafe projection.
 /// After a panic, the future is dropped and is never polled again.
-async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+pub(crate) async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
     let mut future = pin!(future);
     poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
         Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
@@ -258,6 +279,11 @@ async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Se
         Err(payload) => Poll::Ready(Err(payload)),
     })
     .await
+}
+
+/// An instant far enough ahead to stand in for an unrepresentable deadline.
+fn far_future() -> Instant {
+    Instant::now() + Duration::from_secs(60 * 60 * 24 * 365)
 }
 
 /// Converts a route-recognition failure into a framework error.

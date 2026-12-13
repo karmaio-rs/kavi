@@ -26,6 +26,8 @@ mod request_ids;
 mod rewrite;
 mod security;
 mod timeout;
+#[cfg(feature = "session")]
+mod web;
 
 pub use crate::http::body::BodyLimitExceeded;
 pub use cache::{CacheOptions, cache_headers};
@@ -46,3 +48,5 @@ pub use security::{
     SecureHeadersOptionsError, secure_headers,
 };
 pub use timeout::{RequestTimedOut, request_timeout};
+#[cfg(feature = "session")]
+pub use web::{WebOptions, web};

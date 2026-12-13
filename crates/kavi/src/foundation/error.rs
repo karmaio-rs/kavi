@@ -601,6 +601,10 @@ pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<Statu
             CookieError::Header(_) | CookieError::Parse(_) => StatusCode::BAD_REQUEST,
         });
     }
+    #[cfg(feature = "session")]
+    if error.is::<crate::session::TokenMismatch>() {
+        return Some(StatusCode::FORBIDDEN);
+    }
     if let Some(error) = error.downcast_ref::<CollectError<vakya::error::Error>>() {
         return Some(collection_status(error));
     }

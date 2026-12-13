@@ -174,6 +174,18 @@ impl LoadedBody {
         }
     }
 
+    /// Returns the top-level `_token` field of a form or JSON body.
+    #[cfg(feature = "session")]
+    pub(crate) fn token_field(&self) -> Option<String> {
+        match self.format {
+            BodyFormat::Json => {
+                let body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(self.raw.as_deref()?).ok()?;
+                body.get(crate::session::TOKEN)?.as_str().map(str::to_owned)
+            }
+            _ => self.form_text(crate::session::TOKEN).map(str::to_owned),
+        }
+    }
+
     /// Returns the top-level text field `name` of a form body.
     pub(crate) fn form_text(&self, name: &str) -> Option<&str> {
         match self.format {

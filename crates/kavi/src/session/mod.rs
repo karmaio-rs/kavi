@@ -30,6 +30,7 @@
 mod config;
 pub(crate) mod drivers;
 pub(crate) mod flash;
+mod forgery;
 mod middleware;
 mod path;
 mod store;
@@ -41,6 +42,7 @@ use serde_json::{Map, Value};
 
 pub use config::{Lottery, SessionConfig, SessionDriver};
 pub use drivers::{SessionDrivers, UnknownDriver};
+pub use forgery::{RequestForgeryOptions, TokenMismatch, csrf_token, prevent_request_forgery};
 pub use middleware::{CookieTooLarge, start_session};
 pub use store::{Identity, MemoryStore, SessionStore};
 

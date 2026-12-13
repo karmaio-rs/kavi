@@ -241,16 +241,27 @@ impl Body {
         self.dispatch_scopes.push(source);
     }
 
-    /// Keeps a request's context installed while this body is read.
-    ///
-    /// A complete body, one that is empty or a single buffered segment, runs no
-    /// application code while it is read, so it is left unchanged and the
-    /// context is not retained.
     /// Keeps a value alive until the body is dropped.
     pub(crate) fn retain(&mut self, value: Box<dyn Any>) {
         self.retained.push(value);
     }
 
+    /// Replaces the producer with an empty body, keeping the retained values.
+    ///
+    /// The producer, its dispatch scopes, and its context are released now;
+    /// retained values, such as a file to delete once sent, still live until
+    /// the empty body is dropped after transmission.
+    pub(crate) fn clear(&mut self) {
+        let retained = std::mem::take(&mut self.retained);
+        *self = Self::empty();
+        self.retained = retained;
+    }
+
+    /// Keeps a request's context installed while this body is read.
+    ///
+    /// A complete body, one that is empty or a single buffered segment, runs no
+    /// application code while it is read, so it is left unchanged and the
+    /// context is not retained.
     pub(crate) fn bind_context(&mut self, context: &Rc<Context>) {
         if !self.done && !matches!(self.inner, BodyKind::Empty | BodyKind::Full(_)) {
             self.context = Some(Rc::clone(context));

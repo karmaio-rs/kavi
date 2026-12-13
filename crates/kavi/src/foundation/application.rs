@@ -180,7 +180,9 @@ impl Application {
                 };
                 response.extensions_mut().insert(HeadRepresentation { size, trailers });
             }
-            *response.body_mut() = Body::empty();
+            // Values the body retains, such as a file to delete once sent,
+            // stay alive until the head has been transmitted.
+            response.body_mut().clear();
         }
         response
     }

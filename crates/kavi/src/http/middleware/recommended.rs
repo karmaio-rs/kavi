@@ -3,8 +3,9 @@ use std::time::Duration;
 use crate::dispatch::MiddlewareGroup;
 
 use super::{
-    HostsOptions, METHOD_OVERRIDE, ProxyOptions, RequestIdOptions, SecureHeadersOptions, body_limit, method_override,
-    request_id, request_timeout, secure_headers, trusted_hosts, trusted_proxies,
+    EmptyStringOptions, HostsOptions, METHOD_OVERRIDE, ProxyOptions, RequestIdOptions, SecureHeadersOptions,
+    TrimOptions, body_limit, empty_strings_to_null, method_override, request_id, request_timeout, secure_headers,
+    trim_strings, trusted_hosts, trusted_proxies,
 };
 use crate::http::body::DEFAULT_BODY_LIMIT;
 
@@ -72,7 +73,9 @@ impl DefaultsOptions {
 /// In order: `trusted_proxies` (only when [`DefaultsOptions::trust_proxies`]
 /// names some), `request_id`, `secure_headers` with the default preset,
 /// `trusted_hosts` (the `APP_URL` host and its subdomains, unless
-/// [`DefaultsOptions::trust_hosts`] names others), `method_override` reading [`METHOD_OVERRIDE`], and the exclusive
+/// [`DefaultsOptions::trust_hosts`] names others), `method_override` reading
+/// [`METHOD_OVERRIDE`], `trim_strings` and
+/// `empty_strings_to_null` with their default options, and the exclusive
 /// `body_limit` (2 MiB) and `request_timeout` (30 s), which become defaults for
 /// every route chain. CORS isn't included, because it needs the application's
 /// origins.
@@ -96,6 +99,8 @@ pub fn defaults(options: DefaultsOptions) -> MiddlewareGroup {
         .with(secure_headers(SecureHeadersOptions::default()))
         .with(trusted_hosts(options.hosts))
         .with(method_override(METHOD_OVERRIDE))
+        .with(trim_strings(TrimOptions::new()))
+        .with(empty_strings_to_null(EmptyStringOptions::new()))
         .with(body_limit(options.body_limit))
         .with(request_timeout(options.timeout))
 }

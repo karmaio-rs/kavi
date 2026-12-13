@@ -286,7 +286,8 @@ pub trait RequestExt {
     /// Reads the query string into an [`Input`] struct.
     ///
     /// Fields are parsed from text and nest by their bracketed names, as in a
-    /// form: `?page=2&filter[status]=open`. Registered input transforms apply.
+    /// form: `?page=2&filter[status]=open`. Registered input transforms, such
+    /// as [`trim_strings`](super::middleware::trim_strings), apply.
     ///
     /// # Errors
     /// Returns [`InvalidInput`](input::InvalidInput) as a `400` when the query

@@ -7,13 +7,16 @@
 //!
 //! Register origin and rewrite policies on the application stack, before
 //! routing. Hard body limits reject known oversized requests and tighten
-//! streaming body ceilings. Parser budgets are passed explicitly to extractors.
+//! streaming body ceilings, including the ceiling a body loads under when
+//! input is read. [`trim_strings`] and [`empty_strings_to_null`] normalise
+//! input as it's read, without reading the body themselves.
 //! Dispatch concurrency ends when a response is produced, independently of body
 //! transmission and connection admission.
 
 mod cache;
 mod cross_origin;
 mod hosts;
+mod input;
 mod limits;
 mod proxy;
 #[cfg(feature = "cookies")]
@@ -28,6 +31,7 @@ pub use crate::http::body::BodyLimitExceeded;
 pub use cache::{CacheOptions, cache_headers};
 pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
 pub use hosts::{HostsOptions, trusted_hosts};
+pub use input::{EmptyStringOptions, TrimOptions, empty_strings_to_null, trim_strings};
 pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
 pub use proxy::{ProxyOptions, trusted_proxies};
 #[cfg(feature = "cookies")]

@@ -18,8 +18,11 @@ use crate::{
 /// begin before an unknown-length overflow is detected.
 ///
 /// The limit is exclusive: the one closest to the route wins, so a route can
-/// raise or lower the application's. Parser and collection budgets are
-/// supplied independently to extractors. Unread bytes are not drained; the
+/// raise or lower the application's. Reading input loads the body under this
+/// ceiling, 2 MiB without one; a body loaded earlier, as
+/// [`method_override`](super::method_override) may do before routing, is
+/// checked against it again. The `input` config section separately limits a
+/// form's fields and files. Unread bytes are not drained; the
 /// server owns connection reuse policy. Trailer bytes are covered by transport
 /// limits, not this counter. A body forwarded as the response is checked when
 /// transmitted, where a late failure belongs to the connection. The default

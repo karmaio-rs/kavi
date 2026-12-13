@@ -18,7 +18,9 @@ use bytes::Bytes;
 
 mod error;
 mod parser;
+mod peek;
 
+pub(crate) use peek::peek_field;
 
 pub use error::MultipartError;
 

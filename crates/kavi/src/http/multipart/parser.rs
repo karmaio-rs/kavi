@@ -12,7 +12,9 @@ mod size_limit;
 
 pub(super) use super::MultipartError as Error;
 pub(super) use constraints::Constraints;
+pub(super) use content_disposition::ContentDisposition;
 pub(super) use field::Field;
+pub(super) use helpers::convert_raw_headers_to_header_map;
 pub(super) use multipart::Multipart;
 pub(super) use size_limit::SizeLimit;
 

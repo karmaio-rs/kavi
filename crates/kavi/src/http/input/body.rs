@@ -159,6 +159,14 @@ impl LoadedBody {
         });
         parsed.as_ref().map_err(|problem| problem.clone().into())
     }
+
+    /// Returns the top-level text field `name` of a form body.
+    pub(crate) fn form_text(&self, name: &str) -> Option<&str> {
+        match self.format {
+            BodyFormat::UrlEncoded | BodyFormat::Multipart => self.form().ok()?.text(name),
+            _ => None,
+        }
+    }
 }
 
 /// Where the request's body is, kept in its context.

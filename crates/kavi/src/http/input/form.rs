@@ -82,6 +82,14 @@ impl Group {
         Some(items)
     }
 
+    /// Returns the top-level text field `name`.
+    pub(crate) fn text(&self, name: &str) -> Option<&str> {
+        self.entries.iter().find_map(|(key, node)| match (key, node) {
+            (Key::Name(key), Node::Text(text)) if key == name => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     /// Stores `value` under the field name's segments, replacing what was there.
     pub(crate) fn insert(&mut self, segments: &[Segment], value: Node) {
         let Some((first, rest)) = segments.split_first() else {

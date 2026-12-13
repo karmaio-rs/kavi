@@ -74,7 +74,7 @@ impl DefaultsOptions {
 /// names some), `request_id`, `secure_headers` with the default preset,
 /// `trusted_hosts` (the `APP_URL` host and its subdomains, unless
 /// [`DefaultsOptions::trust_hosts`] names others), `method_override` reading
-/// [`METHOD_OVERRIDE`], `trim_strings` and
+/// [`METHOD_OVERRIDE`] and the `_method` form field, `trim_strings` and
 /// `empty_strings_to_null` with their default options, and the exclusive
 /// `body_limit` (2 MiB) and `request_timeout` (30 s), which become defaults for
 /// every route chain. CORS isn't included, because it needs the application's

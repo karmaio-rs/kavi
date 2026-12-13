@@ -372,6 +372,7 @@ impl Configuration {
                 registrar.push(descriptor);
             }
         }
+        register_framework(&mut Registrar::new(&config, &mut pending, "the framework"));
         for provider in &self.providers {
             provider.register(&mut Registrar::new(&config, &mut pending, provider.name()));
         }
@@ -400,6 +401,19 @@ impl Configuration {
             self.errors,
         ))
     }
+}
+
+/// Registers the services the framework provides, before every provider's.
+fn register_framework(services: &mut Registrar<'_>) {
+    #[cfg(feature = "crypt")]
+    if let Some(encrypter) = services
+        .config()
+        .get::<AppConfig>()
+        .and_then(|app| crate::crypt::Encrypter::from_config(app).ok())
+    {
+        services.instance(encrypter);
+    }
+    let _ = services;
 }
 
 /// Reads the process environment with the base directory's `.env` file beneath it.

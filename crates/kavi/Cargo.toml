@@ -21,6 +21,7 @@ edition.workspace = true
 [features]
 default = []
 cookies = ["dep:biscotti"]
+crypt = ["dep:aes-gcm", "dep:getrandom"]
 typed-headers = ["dep:headers"]
 server = ["karmaio/net"]
 
@@ -36,6 +37,11 @@ memchr = { version = "2" }
 smallvec = { version = "1.15", features = ["union", "const_generics", "const_new"] }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+
+# Encryption dependencies
+aes-gcm = { version = "0.11", optional = true, default-features = false, features = ["aes", "alloc"] }
+base64 = { version = "0.22" }
+getrandom = { version = "0.4", optional = true }
 
 # HTTP dependencies
 biscotti = { version = "0.4.4", optional = true }

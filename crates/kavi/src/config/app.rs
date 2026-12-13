@@ -25,6 +25,8 @@ use super::{FieldSpec, FromEnv, Loader, Section, ValueError};
 /// | [`base_path`](Self::base_path) | `APP_BASE_PATH` | the working directory |
 /// | [`workers`](Self::workers) | `APP_WORKERS` | one per available core |
 /// | [`shutdown_timeout`](Self::shutdown_timeout) | `APP_SHUTDOWN_TIMEOUT` | `20s` |
+/// | [`key`](Self::key) | `APP_KEY` | none |
+/// | [`previous_keys`](Self::previous_keys) | `APP_PREVIOUS_KEYS` | none |
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct AppConfig {
@@ -47,6 +49,12 @@ pub struct AppConfig {
     pub workers: Option<NonZeroUsize>,
     /// How long hosts may finish in-flight work after a stop signal.
     pub shutdown_timeout: Duration,
+    /// The key that encrypts the session and other values, written as
+    /// `base64:` followed by 32 base64-encoded bytes.
+    pub key: Option<AppKey>,
+    /// Keys that encrypted values before [`key`](Self::key) replaced them,
+    /// separated by commas, so those values can still be decrypted.
+    pub previous_keys: Vec<AppKey>,
 }
 
 impl AppConfig {
@@ -91,6 +99,8 @@ impl Section for AppConfig {
         let base_path = loader.field::<Option<PathBuf>>(FieldSpec::new("APP_BASE_PATH"));
         let workers = loader.field::<Option<NonZeroUsize>>(FieldSpec::new("APP_WORKERS"));
         let shutdown_timeout = loader.field::<Duration>(FieldSpec::new("APP_SHUTDOWN_TIMEOUT").default("20s"));
+        let key = loader.field::<Option<AppKey>>(FieldSpec::new("APP_KEY"));
+        let previous_keys = loader.field::<Vec<AppKey>>(FieldSpec::new("APP_PREVIOUS_KEYS").default(""));
         let url = url.filter(|url| {
             let absolute = url.scheme().is_some() && url.authority().is_some();
             if !absolute {
@@ -106,7 +116,58 @@ impl Section for AppConfig {
             base_path: base_path?.unwrap_or_else(default_base_path),
             workers: workers?,
             shutdown_timeout: shutdown_timeout?,
+            key: key?,
+            previous_keys: previous_keys?,
         })
+    }
+}
+
+/// An application encryption key: 32 bytes, written as `base64:` and their
+/// base64 encoding.
+///
+/// `Debug` never shows the bytes. Read them with [`Self::expose`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppKey([u8; AppKey::LENGTH]);
+
+impl AppKey {
+    /// How many bytes a key holds.
+    pub const LENGTH: usize = 32;
+
+    /// Wraps 32 key bytes.
+    #[inline]
+    pub const fn new(bytes: [u8; Self::LENGTH]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the key's bytes.
+    #[inline]
+    pub fn expose(&self) -> &[u8; Self::LENGTH] {
+        &self.0
+    }
+
+    /// Returns the key as `APP_KEY` spells it: `base64:` and the encoded bytes.
+    pub fn encode(&self) -> String {
+        use base64::Engine;
+        format!("base64:{}", base64::engine::general_purpose::STANDARD.encode(self.0))
+    }
+}
+
+impl fmt::Debug for AppKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AppKey([redacted])")
+    }
+}
+
+impl FromEnv for AppKey {
+    fn from_env(value: &str) -> Result<Self, ValueError> {
+        use base64::Engine;
+        let expected = || ValueError::expected("`base64:` followed by 32 base64-encoded bytes");
+        let encoded = value.trim().strip_prefix("base64:").ok_or_else(expected)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| expected())?;
+        let bytes = <[u8; Self::LENGTH]>::try_from(bytes).map_err(|_| expected())?;
+        Ok(Self(bytes))
     }
 }
 

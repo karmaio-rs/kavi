@@ -55,6 +55,8 @@
 
 pub mod config;
 pub mod context;
+#[cfg(feature = "crypt")]
+pub mod crypt;
 pub mod dispatch;
 pub mod foundation;
 pub mod http;

@@ -60,7 +60,7 @@ use crate::{
 };
 
 pub(crate) use app::default_base_path;
-pub use app::{AppConfig, AppEnvironment, paths};
+pub use app::{AppConfig, AppEnvironment, AppKey, paths};
 pub use dotenv::{DotenvError, DotenvProblem};
 pub use environment::Environment;
 pub use field::{Field, FieldSpec, Loader, Source};

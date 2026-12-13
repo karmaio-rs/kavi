@@ -16,6 +16,7 @@ pub use crate::{
     http::{
         Created, Download, Event, EventStream, File, Html, IntoResponse, Json, JsonStream, Method, NoContent, Redirect,
         Request, RequestExt, Response, ResponseExt, StatusCode, Streamed, Text, header,
+        input::{Input, UploadedFile},
     },
     middleware,
     routing::Router,

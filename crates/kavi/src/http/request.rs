@@ -13,8 +13,10 @@ use crate::{
 };
 
 use super::{
-    Request, Uri, accept,
-    extract::{FromRequestBody, FromRequestHead, ParamError, ParamsError, QueryError},
+    Body, Request, Uri, accept,
+    body::Bytes,
+    extract::{FromRequestBody, FromRequestHead, ParamError, ParamsError},
+    input::{self, Input, JsonInput},
     metadata::RequestMetadata,
 };
 
@@ -100,7 +102,9 @@ impl Peer {
 
 /// Request-specific metadata and extraction helpers for the standard HTTP request.
 ///
-/// Import this trait alongside [`Request`] to access connection and routing metadata, parse query parameters, and run extractors.
+/// Import this trait alongside [`Request`] to access connection and routing
+/// metadata, read typed input from the query string and the body, and run
+/// extractors.
 /// Extraction can receive separate explicit options. HTTP extensions
 /// remain the request-local metadata store and retain their upstream insertion
 /// bounds. Worker-local values for the request belong in its
@@ -279,11 +283,88 @@ pub trait RequestExt {
     /// route or the route has no parameter for `T`.
     async fn model<T: RouteModel>(&self) -> Result<Rc<T>, Error>;
 
-    /// Deserializes the query string into a typed value.
+    /// Reads the query string into an [`Input`] struct.
+    ///
+    /// Fields are parsed from text and nest by their bracketed names, as in a
+    /// form: `?page=2&filter[status]=open`. Registered input transforms apply.
     ///
     /// # Errors
-    /// Returns [`QueryError`] when deserialization fails.
-    fn query<T: DeserializeOwned>(&self) -> Result<T, QueryError>;
+    /// Returns [`InvalidInput`](input::InvalidInput) as a `400` when the query
+    /// string doesn't fit `T`: a bad query string is a bad link, with no form
+    /// to send back. A malformed field name, such as `a[b`, or more fields
+    /// than the `input` section allows, also fails.
+    fn query<T: Input>(&self) -> Result<T, Error>;
+
+    /// Reads a form or a JSON object from the body into an [`Input`] struct.
+    ///
+    /// A URL-encoded or multipart form and a JSON object all fill the same
+    /// struct, so one handler serves a browser form and a JSON client. Form
+    /// fields are parsed from text, and uploads fill [`UploadedFile`](input::UploadedFile)
+    /// fields. An empty body without a content type reads as an empty form.
+    ///
+    /// The first body read loads the whole body under its ceiling, set by
+    /// [`body_limit`](super::middleware::body_limit) and 2 MiB without it, and
+    /// later reads share it, so middleware and the controller may both read it.
+    /// Registered input transforms apply to text as it's read.
+    ///
+    /// # Errors
+    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, naming the
+    /// field that doesn't fit `T`. A body that is neither a form nor JSON is a
+    /// `415`, malformed JSON or field names a `400`, a body or form over its
+    /// limits a `413`, and a body already taken with [`Self::take_body`] a `500`.
+    async fn parse<T: Input>(&mut self) -> Result<T, Error>;
+
+    /// Reads a JSON body of any shape `T` accepts: an [`Input`] struct, or a list of them.
+    ///
+    /// The body loads and is shared as for [`Self::parse`].
+    ///
+    /// # Errors
+    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, when the JSON
+    /// doesn't fit `T`, a `415` when the body isn't JSON, and a `400` when it
+    /// doesn't parse. Loading fails as for [`Self::parse`].
+    async fn json<T: JsonInput>(&mut self) -> Result<T, Error>;
+
+    /// Returns the body's exact bytes, such as for checking a webhook's signature.
+    ///
+    /// The body loads and is shared as for [`Self::parse`], so the same body
+    /// can be parsed afterward. Input transforms never apply. A multipart
+    /// body's bytes aren't kept, so it returns `None`.
+    ///
+    /// # Errors
+    /// Returns the error that stopped the body from loading, as for [`Self::parse`].
+    async fn content(&mut self) -> Result<Option<Bytes>, Error>;
+
+    /// Takes the body's stream, for reading it as it arrives instead of loading it.
+    ///
+    /// Use it to stream a large upload straight to other storage, as
+    /// [`Multipart`](super::multipart::Multipart) does. The body can be taken
+    /// only once, and not after it was loaded.
+    ///
+    /// # Errors
+    /// Returns a `500` when the body was already loaded or taken.
+    fn take_body(&mut self) -> Result<Body, Error>;
+
+    /// Registers a transform that every later input read applies to text values.
+    ///
+    /// The transform receives each text value with its field's dotted path,
+    /// such as `items.0.name`, and returns the new text, or `None` to make the
+    /// value null, which counts as missing unless the field is an `Option`.
+    /// Transforms run in the order they were registered, for the rest of the
+    /// request, on the query string and the body, including a body that
+    /// already loaded. [`content`](Self::content) is never transformed.
+    ///
+    /// ```rust
+    /// use kavi::{dispatch::Next, http::{Request, RequestExt, Response}, middleware};
+    ///
+    /// #[middleware]
+    /// async fn lowercase_emails(request: &mut Request, next: Next<'_>) -> Response {
+    ///     request.transform_input(|field, value| {
+    ///         Some(if field == "email" { value.to_lowercase() } else { value })
+    ///     });
+    ///     next.run(request).await
+    /// }
+    /// ```
+    fn transform_input(&mut self, transform: impl Fn(&str, String) -> Option<String> + 'static);
 
     /// Returns a cookie jar for this request.
     ///
@@ -316,9 +397,6 @@ pub trait RequestExt {
     /// The request is borrowed immutably. Its head, extensions, and body remain
     /// in place through success, error, unwinding, and cancellation.
     /// Outputs may borrow request metadata. The options are a static unit value.
-    /// Built-in buffered extractors use a 2 MiB collection budget; Multipart uses
-    /// its default field limits. Use [`Self::extract_body_with`] for application
-    /// settings. Body-limit middleware enforces payload bytes independently.
     ///
     /// # Errors
     /// Returns the error produced by the extractor.
@@ -343,40 +421,16 @@ pub trait RequestExt {
         E: FromRequestHead<'r, 'o, O>,
         O: ?Sized;
 
-    /// Runs a body extractor with its default configuration.
+    /// Runs a reader of the loaded body, such as [`super::extract::Json`].
     ///
-    /// When first polled, this replaces the body with an empty body and transfers
-    /// the remaining body to the extractor. The head and extensions stay in place
-    /// on success, error, unwinding, and cancellation. The consumed body is never
-    /// replayed. Dropping the future before polling leaves the request intact.
-    /// Outputs may borrow request metadata. The options are a static unit value.
-    /// Built-in buffered extractors use a 2 MiB collection budget; Multipart uses
-    /// its default field limits. Use [`Self::extract_body_with`] for application
-    /// settings. Body-limit middleware enforces payload bytes independently.
+    /// The body loads and is shared as for [`Self::parse`], so any number of
+    /// readers may run. Outputs may borrow request metadata.
     ///
     /// # Errors
-    /// Returns the error produced by the extractor.
-    async fn extract_body<'r, E>(&'r mut self) -> Result<E, E::Error>
+    /// Returns the error that stopped the body from loading, or the reader's error.
+    async fn extract_body<'r, E>(&'r mut self) -> Result<E, Error>
     where
-        E: FromRequestBody<'r, 'static>;
-
-    /// Runs a body extractor with explicit options.
-    ///
-    /// Body ownership and cancellation follow [`Self::extract_body`]. The
-    /// options stay outside the request and are borrowed independently of its
-    /// metadata. For built-in buffered extractors pass
-    /// [`super::body::BufferedBodyLimit`]; for Multipart pass
-    /// [`super::multipart::MultipartLimits`]. Custom extractors choose their own
-    /// options type. Outputs may borrow metadata or options and must own their
-    /// body-derived data. Neither the options nor the future requires `Clone`,
-    /// `Send`, `Sync`, or `'static`.
-    ///
-    /// # Errors
-    /// Returns the error produced by the extractor.
-    async fn extract_body_with<'r, 'o, E, O>(&'r mut self, options: &'o O) -> Result<E, E::Error>
-    where
-        E: FromRequestBody<'r, 'o, O>,
-        O: ?Sized;
+        E: FromRequestBody<'r>;
 }
 
 impl RequestExt for Request {
@@ -581,8 +635,30 @@ impl RequestExt for Request {
     }
 
     #[inline]
-    fn query<T: DeserializeOwned>(&self) -> Result<T, QueryError> {
-        serde_qs::from_str(self.uri().query().unwrap_or("")).map_err(QueryError::from)
+    fn query<T: Input>(&self) -> Result<T, Error> {
+        input::decode_query(self.uri().query().unwrap_or_default())
+    }
+
+    async fn parse<T: Input>(&mut self) -> Result<T, Error> {
+        input::load(self).await?.parse()
+    }
+
+    async fn json<T: JsonInput>(&mut self) -> Result<T, Error> {
+        input::load(self).await?.json()
+    }
+
+    async fn content(&mut self) -> Result<Option<Bytes>, Error> {
+        Ok(input::load(self).await?.bytes().cloned())
+    }
+
+    #[inline]
+    fn take_body(&mut self) -> Result<Body, Error> {
+        input::take(self)
+    }
+
+    #[inline]
+    fn transform_input(&mut self, transform: impl Fn(&str, String) -> Option<String> + 'static) {
+        input::register_transform(Rc::new(transform));
     }
 
     #[cfg(feature = "cookies")]
@@ -616,22 +692,12 @@ impl RequestExt for Request {
         E::from_head(self, options).await
     }
 
-    #[inline]
-    async fn extract_body<'r, E>(&'r mut self) -> Result<E, E::Error>
+    async fn extract_body<'r, E>(&'r mut self) -> Result<E, Error>
     where
-        E: FromRequestBody<'r, 'static>,
+        E: FromRequestBody<'r>,
     {
-        self.extract_body_with::<E, _>(&()).await
-    }
-
-    #[inline]
-    async fn extract_body_with<'r, 'o, E, O>(&'r mut self, options: &'o O) -> Result<E, E::Error>
-    where
-        E: FromRequestBody<'r, 'o, O>,
-        O: ?Sized,
-    {
-        let body = std::mem::take(self.body_mut());
-        E::from_body(self, body, options).await
+        let body = input::load(self).await?;
+        E::from_body(self, &body).await.map_err(Into::into)
     }
 }
 

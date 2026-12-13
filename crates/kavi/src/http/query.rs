@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::Error;
 
 /// Characters encoded in a query component: everything but unreserved characters.
-const COMPONENT: &AsciiSet = &CONTROLS
+pub(super) const COMPONENT: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
@@ -65,7 +65,7 @@ impl Addition {
             }),
             Value::Object(map) => {
                 let names = map.keys().cloned().collect();
-                let encoded = serde_qs::to_string(&map).map_err(Error::internal)?;
+                let encoded = super::input::encode(&map);
                 Ok(Self { names, encoded })
             }
             Value::Array(pairs) => {

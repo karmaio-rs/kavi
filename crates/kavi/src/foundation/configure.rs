@@ -353,6 +353,7 @@ impl Configuration {
         let environment = self.environment.take().expect("resolved above");
         let mut sections = Sections::new();
         sections.add::<AppConfig>();
+        sections.add::<crate::http::input::InputConfig>();
         for provider in &self.providers {
             provider.config(&mut sections);
         }

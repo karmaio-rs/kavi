@@ -9,7 +9,8 @@ use vakya::body::CollectError;
 use crate::http::{
     Body, MetadataError, Response,
     body::BodyLimitExceeded,
-    extract::{BodyError, FormError, JsonError, ParamError, ParamsError, QueryError, TextError},
+    extract::{ParamError, ParamsError},
+    input::{InputError, InvalidInput},
     multipart::MultipartError,
     response::forbids_content_type,
 };
@@ -76,6 +77,8 @@ enum Status {
 #[derive(serde::Serialize)]
 struct ErrorBody<'a> {
     message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<&'a InvalidInput>,
 }
 
 impl Error {
@@ -326,11 +329,12 @@ impl Error {
 
     /// Renders this failure as a response with its HTTP status.
     ///
-    /// The body is a JSON object with a single `message` field. The message is
+    /// The body is a JSON object with a `message` field. The message is
     /// the explicit public message when one was assigned, otherwise the
     /// source's display text for a client error, otherwise the canonical
-    /// reason for the status. A server error never exposes its source, and
-    /// context is never rendered.
+    /// reason for the status. A client error caused by
+    /// [`InvalidInput`] also lists its messages by field under `errors`. A
+    /// server error never exposes its source, and context is never rendered.
     pub fn to_response(&self) -> Response {
         let status = self.status_code();
         let mut response = Response::new(Body::empty());
@@ -338,8 +342,15 @@ impl Error {
         *response.headers_mut() = self.headers.as_ref().clone();
         if !forbids_content_type(status) {
             let message = self.resolve_message();
-            let body = serde_json::to_string(&ErrorBody { message: &message })
-                .unwrap_or_else(|_| String::from("{\"message\":\"Internal Server Error\"}"));
+            let errors = status
+                .is_client_error()
+                .then(|| self.chain().find_map(|error| error.downcast_ref::<InvalidInput>()))
+                .flatten();
+            let body = serde_json::to_string(&ErrorBody {
+                message: &message,
+                errors,
+            })
+            .unwrap_or_else(|_| String::from("{\"message\":\"Internal Server Error\"}"));
             *response.body_mut() = Body::from(body);
             if !response.headers().contains_key(CONTENT_TYPE) {
                 response
@@ -555,31 +566,14 @@ mod sealed {
 
 /// The documented status of a framework failure, recognized by its type.
 pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<StatusCode> {
-    if let Some(error) = error.downcast_ref::<JsonError>() {
-        return Some(match error {
-            JsonError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            JsonError::Deserialize(_) => StatusCode::BAD_REQUEST,
-            JsonError::Body(error) => collection_status(error),
-        });
+    if error.is::<InvalidInput>() {
+        return Some(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    if let Some(error) = error.downcast_ref::<FormError>() {
-        return Some(match error {
-            FormError::WrongContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            FormError::Deserialize(_) => StatusCode::BAD_REQUEST,
-            FormError::Body(error) => collection_status(error),
-        });
+    if let Some(error) = error.downcast_ref::<InputError>() {
+        return Some(input_status(error));
     }
     if let Some(error) = error.downcast_ref::<MultipartError>() {
         return Some(multipart_status(error));
-    }
-    if let Some(BodyError::Collect(error)) = error.downcast_ref::<BodyError>() {
-        return Some(collection_status(error));
-    }
-    if let Some(error) = error.downcast_ref::<TextError>() {
-        return Some(match error {
-            TextError::Utf8(_) => StatusCode::BAD_REQUEST,
-            TextError::Body(error) => collection_status(error),
-        });
     }
     if let Some(error) = error.downcast_ref::<ParamsError>() {
         return Some(match error {
@@ -593,7 +587,7 @@ pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<Statu
             ParamError::Missing { .. } | ParamError::Mismatch { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         });
     }
-    if error.is::<QueryError>() || error.is::<MetadataError>() {
+    if error.is::<MetadataError>() {
         return Some(StatusCode::BAD_REQUEST);
     }
     #[cfg(feature = "typed-headers")]
@@ -624,6 +618,20 @@ fn collection_status(source: &CollectError<vakya::error::Error>) -> StatusCode {
         CollectError::LimitExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         CollectError::Body(error) if body_limit_source(error) => StatusCode::PAYLOAD_TOO_LARGE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn input_status(source: &InputError) -> StatusCode {
+    match source {
+        InputError::UnsupportedType { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        InputError::Json(_) | InputError::MalformedKey(_) | InputError::NotUtf8 => StatusCode::BAD_REQUEST,
+        InputError::TooManyFields { .. }
+        | InputError::TooManyFiles { .. }
+        | InputError::TooMuchText { .. }
+        | InputError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        InputError::Read(error) => collection_status(error),
+        InputError::Multipart(error) => multipart_status(error),
+        InputError::Upload(_) | InputError::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

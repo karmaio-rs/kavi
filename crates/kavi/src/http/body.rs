@@ -31,28 +31,14 @@ use crate::context::{self, Context};
 
 mod stream;
 
-/// Default payload ceiling and buffered extraction budget (2 MiB).
+/// The payload ceiling for loading a request body when no
+/// [`body_limit`](crate::http::middleware::body_limit) set one (2 MiB).
 ///
-/// These are independent policies that happen to share a default value.
-/// [`body_limit`](crate::http::middleware::body_limit) enforces streaming payload bytes;
-/// [`BufferedBodyLimit`] configures collection by built-in extractors.
+/// Reading input with [`parse`](super::RequestExt::parse) and the other body
+/// methods loads the whole body once, so a body without a ceiling would be
+/// buffered without bound. A route that accepts larger bodies raises it with
+/// `body_limit`.
 pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
-
-/// Maximum payload bytes collected by built-in JSON, form, bytes, and text extractors.
-///
-/// Keep this configuration in a config section or service and pass it to
-/// [`super::RequestExt::extract_body_with`] as the options. Parameterless extraction uses
-/// [`Self::default`]. Neither extraction nor middleware reads it from request
-/// extensions. A collection budget cannot relax an enforced stream ceiling.
-#[derive(Clone, Copy, Debug)]
-pub struct BufferedBodyLimit(pub usize);
-
-impl Default for BufferedBodyLimit {
-    #[inline]
-    fn default() -> Self {
-        Self(DEFAULT_BODY_LIMIT)
-    }
-}
 
 /// A payload ceiling exceeded while configuring or consuming a body stream.
 #[derive(Debug, thiserror::Error)]
@@ -301,6 +287,25 @@ impl Body {
             return Err(BodyLimitExceeded { limit });
         }
         Ok(())
+    }
+
+    /// Returns the installed payload ceiling, if any.
+    #[inline]
+    pub(crate) fn ceiling(&self) -> Option<usize> {
+        self.limit
+    }
+
+    /// Returns an ended body standing in for `consumed` bytes already read
+    /// elsewhere, keeping `ceiling`.
+    ///
+    /// A ceiling installed on it later still counts those bytes, so a body
+    /// loaded before routing is checked against the route's own limit.
+    pub(crate) fn spent(consumed: u64, ceiling: Option<usize>) -> Self {
+        let mut body = Self::empty();
+        body.consumed = consumed;
+        body.limit = ceiling;
+        body.done = true;
+        body
     }
 
     /// Collects remaining payload within both the installed and collection limits.

@@ -1,17 +1,24 @@
 //! Streaming multipart form extraction and caller-owned upload destinations.
 //!
-//! Extract [`Multipart`] through [`super::RequestExt::extract_body`].
-//! Pass [`MultipartLimits`] to [`super::RequestExt::extract_body_with`] to configure
-//! field checks explicitly. Use [`body_limit`](crate::http::middleware::body_limit) independently
+//! Most forms are read into a struct with
+//! [`parse`](super::RequestExt::parse), which stores uploads in temporary
+//! files. [`Multipart`] instead takes the request's body stream with
+//! [`take_body`](super::RequestExt::take_body) and hands over one field at a
+//! time, for uploads streamed straight to other storage. Pass
+//! [`MultipartLimits`] to [`Multipart::with_limits`] to configure field checks.
+//! Use [`body_limit`](crate::http::middleware::body_limit) independently
 //! to enforce total payload bytes, including multipart framing.
 //! Failures remain typed as [`MultipartError`] and convert into [`crate::Error`].
-//!
 
-use crate::http::{Body, Request, extract::FromRequestBody};
+use crate::{
+    Error,
+    http::{Body, HeaderMap, Request, RequestExt},
+};
 use bytes::Bytes;
 
 mod error;
 mod parser;
+
 
 pub use error::MultipartError;
 
@@ -49,44 +56,65 @@ impl Default for MultipartLimits {
 /// Only one field can be borrowed at a time. Dropping a field skips its remaining
 /// bytes when the next field is requested. Limits also cover skipped fields.
 /// Incoming filenames are metadata; they are never used as filesystem paths.
-/// Dropping this extractor releases its body without replaying or draining it.
-/// Extraction validates the content type and boundary without reading body frames.
+/// Dropping it releases the body without replaying or draining it.
+/// Creating it validates the content type and boundary without reading body frames.
 ///
-/// # Errors
+/// ```rust
+/// use kavi::{Error, controller, http::{Request, multipart::Multipart}};
 ///
-/// Extraction returns [`MultipartError::NoMultipart`] or
-/// [`MultipartError::DecodeContentType`] for an unsupported content type, and
-/// [`MultipartError::NoBoundary`] or [`MultipartError::InvalidBoundary`] for a
-/// missing or invalid boundary. Read errors are returned as fields are consumed.
+/// #[controller]
+/// async fn upload(request: &mut Request) -> Result<String, Error> {
+///     let mut multipart = Multipart::new(request)?;
+///     let mut names = Vec::new();
+///     while let Some(field) = multipart.next_field().await? {
+///         names.extend(field.name().map(str::to_owned));
+///     }
+///     Ok(names.join(", "))
+/// }
+/// ```
 pub struct Multipart {
     parser: parser::Multipart,
 }
 
-impl<'r, 'o> FromRequestBody<'r, 'o> for Multipart {
-    type Error = MultipartError;
-
-    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
-        Self::from_body(request, body, &MultipartLimits::default()).await
+impl Multipart {
+    /// Takes the request's body stream to read it field by field, with the default limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from [`take_body`](RequestExt::take_body) when the body
+    /// was already read or taken, [`MultipartError::NoMultipart`] or
+    /// [`MultipartError::DecodeContentType`] for an unsupported content type, and
+    /// [`MultipartError::NoBoundary`] or [`MultipartError::InvalidBoundary`] for a
+    /// missing or invalid boundary. Read errors are returned as fields are consumed.
+    pub fn new(request: &mut Request) -> Result<Self, Error> {
+        Self::with_limits(request, &MultipartLimits::default())
     }
-}
 
-impl<'r, 'o> FromRequestBody<'r, 'o, MultipartLimits> for Multipart {
-    type Error = MultipartError;
+    /// Takes the request's body stream to read it field by field, within `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::new`].
+    pub fn with_limits(request: &mut Request, limits: &MultipartLimits) -> Result<Self, Error> {
+        let body = request.take_body()?;
+        Ok(Self::from_parts(body, request.headers(), limits)?)
+    }
 
-    async fn from_body(request: &'r Request, body: Body, limits: &'o MultipartLimits) -> Result<Self, Self::Error> {
-        let content_type = super::content_type::value(request.headers());
-        let boundary = parser::parse_boundary(content_type)?;
+    /// Reads `body` as the multipart form its `Content-Type` header describes.
+    pub(crate) fn from_parts(
+        body: Body,
+        headers: &HeaderMap,
+        limits: &MultipartLimits,
+    ) -> Result<Self, MultipartError> {
+        let boundary = parser::parse_boundary(super::content_type::value(headers))?;
         let constraints = parser::Constraints::new()
             .field_count(limits.fields)
             .size_limit(parser::SizeLimit::new().per_field(limits.field_bytes as u64));
-
         Ok(Self {
             parser: parser::Multipart::with_constraints(body, boundary, constraints),
         })
     }
-}
 
-impl Multipart {
     /// Advances to the next field, consuming a dropped previous field if necessary.
     ///
     /// # Errors
@@ -168,15 +196,23 @@ impl Field<'_> {
     ///
     /// Returns a parsing, body-read, or limit error.
     pub async fn text_with_charset(self, default_encoding: &str) -> Result<String, MultipartError> {
+        let encoding = self.encoding_or(default_encoding);
+        let bytes = self.bytes().await?;
+
+        Ok(encoding.decode(&bytes).0.into_owned())
+    }
+
+    /// Returns the field's declared charset, or UTF-8.
+    pub(crate) fn encoding(&self) -> &'static encoding_rs::Encoding {
+        self.encoding_or("utf-8")
+    }
+
+    fn encoding_or(&self, default_encoding: &str) -> &'static encoding_rs::Encoding {
         let label = self
             .content_type()
             .and_then(|mime| mime.get_param(mime::CHARSET))
             .map_or(default_encoding, |charset| charset.as_str());
-        let encoding = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8);
-
-        let bytes = self.bytes().await?;
-
-        Ok(encoding.decode(&bytes).0.into_owned())
+        encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8)
     }
 
     /// Streams this field to a completion-based writer, returning bytes written.

@@ -1,7 +1,9 @@
 //! HTTP messages, streaming bodies, typed extraction, and response construction.
 //!
 //! [`Request`] and [`Response`] use Kavi's canonical [`Body`]. Import
-//! [`RequestExt`] alongside [`Request`] to access metadata and run extractors.
+//! [`RequestExt`] alongside [`Request`] to access metadata, read typed input,
+//! and run extractors. [`input`] holds the [`Input`](input::Input) structs
+//! that the query string and the body are read into, and their errors.
 //! [`extract`] contains extractor traits, values, and their typed errors;
 //! [`response`] contains response types implementing [`IntoResponse`]. Streaming messages
 //! use [`Body`]. With the `cookies` feature, request cookies are read and
@@ -30,6 +32,7 @@ pub mod body;
 #[cfg(feature = "cookies")]
 pub mod cookies;
 pub mod extract;
+pub mod input;
 #[cfg(feature = "typed-headers")]
 #[doc(inline)]
 pub use headers as typed_headers;

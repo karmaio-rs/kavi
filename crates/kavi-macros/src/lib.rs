@@ -9,6 +9,7 @@ mod attributes;
 mod generics;
 mod handler;
 mod http_status;
+mod input;
 mod provider;
 mod resource;
 mod section;
@@ -216,6 +217,23 @@ pub fn resource(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(HttpStatus, attributes(status, http_status))]
 pub fn derive_http_status(input: TokenStream) -> TokenStream {
     http_status::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Implements `Deserialize` and `kavi::http::input::Input` for a struct with named fields.
+///
+/// `Input` marks a struct as something a request can be read into with
+/// `request.parse()`, `request.json()`, or `request.query()`. The derive
+/// writes the `Deserialize` implementation too, so don't derive both. Every
+/// `#[serde(..)]` attribute serde's derive accepts works the same here, except
+/// the container options `from`, `try_from`, and `remote`, which read another
+/// type: derive `Deserialize` directly for those. Input structs take no
+/// lifetimes or type parameters, because input is owned and has one shape.
+/// `#[input(crate = "framework_alias")]` supports a renamed Kavi crate.
+#[proc_macro_derive(Input, attributes(serde, input))]
+pub fn derive_input(input: TokenStream) -> TokenStream {
+    input::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

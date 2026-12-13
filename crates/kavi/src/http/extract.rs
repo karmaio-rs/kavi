@@ -1,13 +1,12 @@
 //! Typed extraction from request metadata and bodies.
 //!
-//! [`FromRequestHead`] borrows a request without consuming its body.
-//! [`FromRequestBody`] receives the remaining body by ownership. Invoke them
-//! through [`super::RequestExt::extract_head`] and [`super::RequestExt::extract_body`].
-//! Extractor failures remain typed and can be converted into [`crate::Error`].
-//! [`super::RequestExt::extract_head_with`] and
-//! [`super::RequestExt::extract_body_with`] pass explicit options, such as
-//! limits or a configuration value. Extractors may await I/O or validation.
-//! Neither the options nor the extractor future needs to be `Send` or `Sync`.
+//! [`FromRequestHead`] borrows a request without touching its body.
+//! [`FromRequestBody`] reads the request's [`LoadedBody`], which the first
+//! body read loads and every later read shares. Invoke them through
+//! [`super::RequestExt::extract_head`] and [`super::RequestExt::extract_body`].
+//! [`super::RequestExt::extract_head_with`] passes explicit options, such as a
+//! configuration value. Extractors may await I/O or validation. Neither the
+//! options nor the extractor future needs to be `Send` or `Sync`.
 //!
 //! An extractor that needs a service, such as a user lookup, reaches it through
 //! the ambient [`crate::context`] or [`crate::service`], because it runs
@@ -18,15 +17,9 @@
 //! mutating the request while that borrow remains in use. Independent
 //! lifetimes let options-only outputs avoid prolonging the request borrow;
 //! relationships imposed by custom implementations are still enforced by Rust.
-//! Body extractors may borrow metadata or options, but must own data from
-//! their consumed body.
 //!
-//! Buffered body extractors accept [`BufferedBodyLimit`] as their options;
-//! streaming multipart extraction accepts [`super::multipart::MultipartLimits`].
-//! Unit options use fixed defaults. These extractors do not inspect extensions
-//! for limits.
-//!
-//! Streaming form uploads use [`super::multipart::Multipart`].
+//! The body's size is bounded by [`body_limit`](super::middleware::body_limit),
+//! 2 MiB without it. Streaming form uploads use [`super::multipart::Multipart`].
 //! With `typed-headers`, `TypedHeader` extracts a header through the
 //! `headers::Header` trait without consuming the body.
 
@@ -38,117 +31,32 @@ use headers::{Header, HeaderMapExt, HeaderName};
 use serde::de::DeserializeOwned;
 
 use super::{
-    Body, HeaderMap, Request,
-    body::{BufferedBodyLimit, CollectError, Error as BodySourceError},
+    HeaderMap, Request,
+    input::{Input, InputError, JsonInput, LoadedBody},
 };
+use crate::Error;
 
-/// Extracts and deserializes a JSON request body.
+/// Reads a JSON request body into `T`, or responds with JSON.
 ///
-/// Checks that the `Content-Type` header is `application/json` before consuming the body.
-/// The body is collected and deserialized into `T`.
-/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
-/// collection budget; unit options use 2 MiB.
-/// Return the same type from a controller to respond with JSON; see
-/// [`crate::http::IntoResponse`].
+/// As an extractor it reads the request's loaded body as
+/// [`RequestExt::json`](super::RequestExt::json) does, so `T` is an
+/// [`Input`] struct or a list of them. Return the same type from a controller
+/// to respond with any serializable value; see [`crate::http::IntoResponse`].
 ///
 /// # Errors
 ///
-/// Returns [`JsonError::WrongContentType`] if the content type is not JSON,
-/// [`JsonError::Body`] if body collection fails, or
-/// [`JsonError::Deserialize`] if deserialization fails.
+/// Extraction fails with a `415` when the body isn't JSON, a `400` when it
+/// doesn't parse, and [`InvalidInput`](super::input::InvalidInput), a `422`,
+/// when it doesn't fit `T`.
 #[derive(Clone, Debug)]
 pub struct Json<T>(pub T);
 
-/// Errors produced by the [`Json`] extractor.
-#[derive(Debug, thiserror::Error)]
-pub enum JsonError {
-    /// The request content type is not `application/json`.
-    #[error("expected application/json content type")]
-    WrongContentType,
-    /// The body could not be collected.
-    #[error("failed to collect body: {0}")]
-    Body(#[from] CollectError<BodySourceError>),
-    /// The body could not be deserialized into the target type.
-    #[error("failed to deserialize JSON: {0}")]
-    Deserialize(#[from] serde_json::Error),
-}
-
-impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o> for Json<T> {
-    type Error = JsonError;
+impl<'r, T: JsonInput> FromRequestBody<'r> for Json<T> {
+    type Error = Error;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
-        Self::from_body(request, body, &BufferedBodyLimit::default()).await
-    }
-}
-
-impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o, BufferedBodyLimit> for Json<T> {
-    type Error = JsonError;
-
-    async fn from_body(request: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
-        // Check content type
-        if !super::content_type::parse(request.headers()).is_some_and(|m| {
-            m.type_() == mime::APPLICATION && (m.subtype() == mime::JSON || m.suffix() == Some(mime::JSON))
-        }) {
-            return Err(JsonError::WrongContentType);
-        }
-
-        // Collection budgets remain subject to independently enforced stream ceilings.
-        let collected = body.collect(limit.0).await?;
-        let value = serde_json::from_slice(collected.bytes())?;
-        Ok(Json(value))
-    }
-}
-
-/// Extracts and deserializes a form-urlencoded request body.
-///
-/// Checks that the `Content-Type` header is `application/x-www-form-urlencoded` before consuming the body.
-/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
-/// collection budget; unit options use 2 MiB.
-///
-/// # Errors
-///
-/// Returns [`FormError::WrongContentType`] if the content type is not form,
-/// [`FormError::Body`] if body collection fails, or
-/// [`FormError::Deserialize`] if deserialization fails.
-pub struct Form<T>(pub T);
-
-/// Errors produced by the [`Form`] extractor.
-#[derive(Debug, thiserror::Error)]
-pub enum FormError {
-    /// The request content type is not `application/x-www-form-urlencoded`.
-    #[error("expected application/x-www-form-urlencoded content type")]
-    WrongContentType,
-    /// The body could not be collected.
-    #[error("failed to collect body: {0}")]
-    Body(#[from] CollectError<BodySourceError>),
-    /// The body could not be deserialized into the target type.
-    #[error("failed to deserialize form: {0}")]
-    Deserialize(#[from] serde_qs::Error),
-}
-
-impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o> for Form<T> {
-    type Error = FormError;
-
-    #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
-        Self::from_body(request, body, &BufferedBodyLimit::default()).await
-    }
-}
-
-impl<'r, 'o, T: DeserializeOwned> FromRequestBody<'r, 'o, BufferedBodyLimit> for Form<T> {
-    type Error = FormError;
-
-    async fn from_body(request: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
-        if super::content_type::parse(request.headers())
-            .is_none_or(|m| m.essence_str() != "application/x-www-form-urlencoded")
-        {
-            return Err(FormError::WrongContentType);
-        }
-
-        let collected = body.collect(limit.0).await?;
-        let value = serde_qs::from_bytes(collected.bytes())?;
-        Ok(Form(value))
+    async fn from_body(_: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error> {
+        body.json().map(Json)
     }
 }
 
@@ -216,119 +124,73 @@ impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Para
     }
 }
 
-/// Extracts and deserializes query string parameters.
-///
-/// Uses `serde_qs` for deserialization, which supports nested structures.
+/// Reads the query string into `T`, as [`RequestExt::query`](super::RequestExt::query) does.
 ///
 /// # Errors
 ///
-/// Returns [`QueryError`] if deserialization fails.
+/// Fails with [`InvalidInput`](super::input::InvalidInput) as a `400` when the
+/// query string doesn't fit `T`, and with a `400` for a malformed field name.
 pub struct Query<T>(pub T);
 
-/// Errors produced by the [`Query`] extractor.
-#[derive(Debug, thiserror::Error)]
-pub enum QueryError {
-    /// The query string could not be deserialized.
-    #[error("failed to deserialize query string: {0}")]
-    Deserialize(#[from] serde_qs::Error),
-}
-
-impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Query<T> {
-    type Error = QueryError;
+impl<'r, 'o, T: Input, O: ?Sized> FromRequestHead<'r, 'o, O> for Query<T> {
+    type Error = Error;
 
     #[inline]
     async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
-        let query = request.uri().query().unwrap_or("");
-        let value = serde_qs::from_str(query)?;
-        Ok(Query(value))
+        super::RequestExt::query(request).map(Query)
     }
 }
 
-/// Extracts the raw request body as [`bytes::Bytes`].
+/// Reads the request body's exact bytes as [`bytes::Bytes`], or responds with them.
 ///
-/// Returned from a controller, it responds with an
-/// `application/octet-stream` body. This consumes the remaining body. Subsequent body extraction sees an empty
-/// body unless application code explicitly replaces it.
-/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
-/// collection budget; unit options use 2 MiB.
+/// Returned from a controller, it responds with an `application/octet-stream`
+/// body. Reading it shares the loaded body, so later reads still see it.
 ///
 /// # Errors
 ///
-/// Returns [`BodyError`] if body collection fails.
+/// Fails with a `415` for a multipart body, whose bytes aren't kept.
 #[derive(Clone, Debug)]
 pub struct Bytes(pub bytes::Bytes);
 
-/// Errors produced by the [`Bytes`] extractor.
-#[derive(Debug, thiserror::Error)]
-pub enum BodyError {
-    /// The body could not be collected.
-    #[error("failed to collect body: {0}")]
-    Collect(#[from] CollectError<BodySourceError>),
-}
-
-impl<'r, 'o> FromRequestBody<'r, 'o> for Bytes {
-    type Error = BodyError;
+impl<'r> FromRequestBody<'r> for Bytes {
+    type Error = Error;
 
     #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
-        Self::from_body(request, body, &BufferedBodyLimit::default()).await
+    async fn from_body(_: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error> {
+        raw(body).cloned().map(Bytes)
     }
 }
 
-impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Bytes {
-    type Error = BodyError;
-
-    async fn from_body(_: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
-        let collected = body.collect(limit.0).await?;
-        Ok(Bytes(collected.into_parts().0))
-    }
-}
-
-/// Extracts the request body as a UTF-8 [`String`], or responds with plain text.
+/// Reads the request body as a UTF-8 [`String`], or responds with plain text.
 ///
 /// As a response, `Text` accepts any body, including a streaming one, and
 /// sends it as `text/plain; charset=utf-8`; extraction produces a
-/// `Text<String>`. This consumes the remaining body. Subsequent body extraction sees an empty
-/// body unless application code explicitly replaces it.
-/// Pass [`BufferedBodyLimit`] as the extraction options to configure the
-/// collection budget; unit options use 2 MiB.
+/// `Text<String>`. Reading it shares the loaded body, so later reads still see it.
 ///
 /// # Errors
 ///
-/// Returns [`TextError::Body`] if body collection fails,
-/// or [`TextError::Utf8`] if the body is not valid UTF-8.
+/// Fails with a `415` for a multipart body, whose bytes aren't kept, and a
+/// `400` when the body isn't valid UTF-8.
 #[derive(Clone, Debug)]
 pub struct Text<B = String>(pub B);
 
-/// Errors produced by the [`Text`] extractor.
-#[derive(Debug, thiserror::Error)]
-pub enum TextError {
-    /// The body could not be collected.
-    #[error("failed to collect body: {0}")]
-    Body(#[from] CollectError<BodySourceError>),
-    /// The body is not valid UTF-8.
-    #[error("body is not valid UTF-8: {0}")]
-    Utf8(#[from] std::str::Utf8Error),
-}
+impl<'r> FromRequestBody<'r> for Text {
+    type Error = Error;
 
-impl<'r, 'o> FromRequestBody<'r, 'o> for Text {
-    type Error = TextError;
-
-    #[inline]
-    async fn from_body(request: &'r Request, body: Body, _: &'o ()) -> Result<Self, Self::Error> {
-        Self::from_body(request, body, &BufferedBodyLimit::default()).await
+    async fn from_body(_: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error> {
+        let text = std::str::from_utf8(raw(body)?).map_err(|_| InputError::NotUtf8)?;
+        Ok(Text(text.to_owned()))
     }
 }
 
-impl<'r, 'o> FromRequestBody<'r, 'o, BufferedBodyLimit> for Text {
-    type Error = TextError;
-
-    async fn from_body(_: &'r Request, body: Body, limit: &'o BufferedBodyLimit) -> Result<Self, Self::Error> {
-        let collected = body.collect(limit.0).await?;
-        let bytes = collected.into_parts().0;
-        let text = String::from_utf8(Vec::from(bytes)).map_err(|error| error.utf8_error())?;
-        Ok(Text(text))
-    }
+/// Returns the body's exact bytes, which a multipart body doesn't keep.
+fn raw(body: &LoadedBody) -> Result<&bytes::Bytes, Error> {
+    body.bytes().ok_or_else(|| {
+        InputError::UnsupportedType {
+            expected: "a body that isn't multipart",
+        }
+        .into()
+    })
 }
 
 /// Extracts the raw [`HeaderMap`] from the request.
@@ -465,8 +327,7 @@ impl std::error::Error for TypedHeaderError {
 ///
 /// Built-in implementations include [`Query`], [`Params`], and [`RawHeaders`].
 /// With the `cookies` feature, cookie jars are also available as head extractors.
-/// JSON extraction consumes the body instead.
-/// See [`FromRequestBody`] for body-consuming extractors.
+/// See [`FromRequestBody`] for extractors that read the body.
 ///
 /// `O` is the explicitly supplied options, defaulting to `()`. Options carry
 /// limits and configuration; an extractor that needs a service reaches it
@@ -488,35 +349,27 @@ pub trait FromRequestHead<'r, 'o, O: ?Sized = ()>: Sized {
     async fn from_head(request: &'r Request, options: &'o O) -> Result<Self, Self::Error>;
 }
 
-/// Extracts typed data from the request body.
+/// Reads typed data from the request's loaded body.
 ///
-/// This trait is implemented by extractors that **consume** the body.
-/// The remaining body is passed by ownership. A subsequent extraction sees an
-/// empty body unless middleware or application code has explicitly replaced it.
-/// The request is borrowed immutably for metadata.
-/// When invoked through [`super::RequestExt::extract_body`], the request body has already been replaced with an empty body.
+/// The first body read loads the whole body into a [`LoadedBody`] under its
+/// ceiling, and every later read in the same request shares it, so several
+/// readers, in middleware and in the controller, can read the same body. The
+/// request is borrowed immutably for metadata.
 ///
-/// Built-in implementations include [`Json`], [`Form`], [`Bytes`], [`Text`], and [`super::multipart::Multipart`].
+/// Built-in implementations include [`Json`], [`Bytes`], and [`Text`]. Reading
+/// a body as it streams, without loading it, starts from
+/// [`super::RequestExt::take_body`] instead, as [`super::multipart::Multipart`] does.
 ///
-/// `O` and the independent request and options lifetimes follow [`FromRequestHead`].
-/// Outputs may borrow request metadata or options; data read from the separately
-/// owned body must remain owned by the output. Extraction does not lend buffers
-/// from a collected body. Implementations can await service access and body I/O
-/// without `Clone`, `Send`, `Sync`, or `'static` bounds.
-///
-/// [`super::RequestExt::extract_body`] supplies unit options;
-/// [`super::RequestExt::extract_body_with`] supplies the caller's options.
+/// Outputs may borrow request metadata; data read from the body is owned by
+/// the output or shared through [`bytes::Bytes`]. Implementations can await
+/// service access without `Clone`, `Send`, `Sync`, or `'static` bounds.
 #[allow(async_fn_in_trait)]
-pub trait FromRequestBody<'r, 'o, O: ?Sized = ()>: Sized {
+pub trait FromRequestBody<'r>: Sized {
     /// The error type returned when extraction fails.
-    type Error;
+    type Error: Into<Error>;
 
-    /// Extracts the value from the request body.
-    ///
-    /// The separately owned body is consumed by this call.
-    /// The borrowed request retains its head and extensions throughout extraction.
-    /// Trailers are available via the [`vakya::body::Collected`] result.
-    async fn from_body(request: &'r Request, body: Body, options: &'o O) -> Result<Self, Self::Error>;
+    /// Reads the value from the loaded body.
+    async fn from_body(request: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error>;
 }
 
 /// Errors produced when reading one route parameter.

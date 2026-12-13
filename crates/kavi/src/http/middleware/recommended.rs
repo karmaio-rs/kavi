@@ -3,8 +3,8 @@ use std::time::Duration;
 use crate::dispatch::MiddlewareGroup;
 
 use super::{
-    METHOD_OVERRIDE, ProxyOptions, RequestIdOptions, SecureHeadersOptions, body_limit, method_override, request_id,
-    request_timeout, secure_headers, trusted_proxies,
+    HostsOptions, METHOD_OVERRIDE, ProxyOptions, RequestIdOptions, SecureHeadersOptions, body_limit, method_override,
+    request_id, request_timeout, secure_headers, trusted_hosts, trusted_proxies,
 };
 use crate::http::body::DEFAULT_BODY_LIMIT;
 
@@ -12,6 +12,7 @@ use crate::http::body::DEFAULT_BODY_LIMIT;
 #[must_use]
 pub struct DefaultsOptions {
     proxies: Option<ProxyOptions>,
+    hosts: HostsOptions,
     body_limit: usize,
     timeout: Duration,
 }
@@ -20,6 +21,7 @@ impl Default for DefaultsOptions {
     fn default() -> Self {
         Self {
             proxies: None,
+            hosts: HostsOptions::app_url(),
             body_limit: DEFAULT_BODY_LIMIT,
             timeout: Duration::from_secs(30),
         }
@@ -36,6 +38,19 @@ impl DefaultsOptions {
     /// Accepts forwarding metadata from these proxies, before everything else.
     pub fn trust_proxies(mut self, proxies: ProxyOptions) -> Self {
         self.proxies = Some(proxies);
+        self
+    }
+
+    /// Trusts only these hosts, instead of the host in `APP_URL` and its subdomains.
+    ///
+    /// Each host is a name such as `example.com`, or `*.example.com` for every
+    /// subdomain; `*` trusts any host. See [`trusted_hosts`].
+    pub fn trust_hosts<I, S>(mut self, hosts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.hosts = HostsOptions::only(hosts);
         self
     }
 
@@ -56,7 +71,8 @@ impl DefaultsOptions {
 ///
 /// In order: `trusted_proxies` (only when [`DefaultsOptions::trust_proxies`]
 /// names some), `request_id`, `secure_headers` with the default preset,
-/// `method_override` reading [`METHOD_OVERRIDE`], and the exclusive
+/// `trusted_hosts` (the `APP_URL` host and its subdomains, unless
+/// [`DefaultsOptions::trust_hosts`] names others), `method_override` reading [`METHOD_OVERRIDE`], and the exclusive
 /// `body_limit` (2 MiB) and `request_timeout` (30 s), which become defaults for
 /// every route chain. CORS isn't included, because it needs the application's
 /// origins.
@@ -78,6 +94,7 @@ pub fn defaults(options: DefaultsOptions) -> MiddlewareGroup {
     group
         .with(request_id(RequestIdOptions::default()))
         .with(secure_headers(SecureHeadersOptions::default()))
+        .with(trusted_hosts(options.hosts))
         .with(method_override(METHOD_OVERRIDE))
         .with(body_limit(options.body_limit))
         .with(request_timeout(options.timeout))

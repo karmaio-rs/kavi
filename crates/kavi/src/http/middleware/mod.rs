@@ -13,6 +13,7 @@
 
 mod cache;
 mod cross_origin;
+mod hosts;
 mod limits;
 mod proxy;
 #[cfg(feature = "cookies")]
@@ -26,6 +27,7 @@ mod timeout;
 pub use crate::http::body::BodyLimitExceeded;
 pub use cache::{CacheOptions, cache_headers};
 pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
+pub use hosts::{HostsOptions, trusted_hosts};
 pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
 pub use proxy::{ProxyOptions, trusted_proxies};
 #[cfg(feature = "cookies")]

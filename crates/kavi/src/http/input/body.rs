@@ -160,6 +160,20 @@ impl LoadedBody {
         parsed.as_ref().map_err(|problem| problem.clone().into())
     }
 
+    /// Returns the body as old input to flash: a form's fields, without its
+    /// files, or a JSON object. Returns `None` for any other body.
+    #[cfg(feature = "session")]
+    pub(crate) fn old_input(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        match self.format {
+            BodyFormat::Json => match serde_json::from_slice(self.raw.as_deref()?).ok()? {
+                serde_json::Value::Object(object) => Some(object),
+                _ => None,
+            },
+            BodyFormat::UrlEncoded | BodyFormat::Multipart => Some(form::to_json(self.form().ok()?)),
+            BodyFormat::Other => None,
+        }
+    }
+
     /// Returns the top-level text field `name` of a form body.
     pub(crate) fn form_text(&self, name: &str) -> Option<&str> {
         match self.format {
@@ -205,6 +219,16 @@ pub(crate) async fn load(request: &mut Request) -> Result<Rc<LoadedBody>, Error>
     let body = Rc::new(read(request).await?);
     store.0.replace(State::Loaded(Rc::clone(&body)));
     Ok(body)
+}
+
+/// Returns the request's body when a read already loaded it.
+#[cfg(feature = "session")]
+pub(crate) fn loaded() -> Option<Rc<LoadedBody>> {
+    let store = context::installed()?.get::<BodyStore>()?;
+    match &*store.0.borrow() {
+        State::Loaded(body) => Some(Rc::clone(body)),
+        _ => None,
+    }
 }
 
 /// Takes the request's body stream, unless a read already loaded it.

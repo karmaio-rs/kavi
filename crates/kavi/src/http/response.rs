@@ -190,6 +190,8 @@ pub(crate) async fn complete(
     request: &crate::http::Request,
 ) -> Result<Response, Error> {
     let mut response = outcome?;
+    #[cfg(feature = "session")]
+    crate::session::flash::complete(&mut response)?;
     let Some(pending) = response.extensions_mut().remove::<Pending>() else {
         return Ok(response);
     };

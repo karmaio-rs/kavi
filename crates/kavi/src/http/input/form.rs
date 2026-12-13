@@ -155,6 +155,38 @@ impl Key {
     }
 }
 
+/// Converts a form tree to JSON, leaving out files.
+///
+/// A group whose entries are the list indexes `0..n` becomes a list, and any
+/// other group an object.
+#[cfg(feature = "session")]
+pub(crate) fn to_json(group: &Group) -> Map<String, Value> {
+    let mut object = Map::new();
+    for (key, node) in group.entries() {
+        if let Some(value) = node_to_json(node) {
+            object.insert(key.as_str().into_owned(), value);
+        }
+    }
+    object
+}
+
+#[cfg(feature = "session")]
+fn node_to_json(node: &Node) -> Option<Value> {
+    match node {
+        Node::Text(text) => Some(Value::String(text.clone())),
+        Node::File(_) => None,
+        Node::Group(group) => {
+            let contiguous = group
+                .items()
+                .filter(|items| !items.is_empty() && items.iter().enumerate().all(|(position, (index, _))| position == *index));
+            Some(match contiguous {
+                Some(items) => Value::Array(items.into_iter().filter_map(|(_, node)| node_to_json(node)).collect()),
+                None => Value::Object(to_json(group)),
+            })
+        }
+    }
+}
+
 /// Splits a field name such as `items[0][sku]` into its segments.
 ///
 /// # Errors

@@ -179,6 +179,9 @@ pub(crate) struct Errors {
     handler: Arc<dyn ErrorHandler + Send + Sync>,
     /// Later registrations take precedence.
     statuses: Vec<StatusMapping>,
+    /// Dot-notation paths of input that is never flashed to the session.
+    #[cfg(feature = "session")]
+    dont_flash: Vec<String>,
 }
 
 impl Default for Errors {
@@ -186,11 +189,25 @@ impl Default for Errors {
         Self {
             handler: Arc::new(DefaultErrorHandler),
             statuses: Vec::new(),
+            #[cfg(feature = "session")]
+            dont_flash: Vec::new(),
         }
     }
 }
 
 impl Errors {
+    /// Adds dot-notation paths of input that is never flashed to the session.
+    #[cfg(feature = "session")]
+    pub(crate) fn add_dont_flash(&mut self, paths: impl IntoIterator<Item = String>) {
+        self.dont_flash.extend(paths);
+    }
+
+    /// Returns the paths of input that is never flashed, beyond the password fields.
+    #[cfg(feature = "session")]
+    pub(crate) fn dont_flash(&self) -> &[String] {
+        &self.dont_flash
+    }
+
     pub(crate) fn set_handler(&mut self, handler: Arc<dyn ErrorHandler + Send + Sync>) {
         self.handler = handler;
     }

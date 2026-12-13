@@ -42,6 +42,10 @@ pub struct Redirect {
     status: StatusCode,
     query: Option<Addition>,
     fragment: Option<String>,
+    #[cfg(feature = "session")]
+    flash: Vec<(String, serde_json::Value)>,
+    #[cfg(feature = "session")]
+    with_input: bool,
     failure: Option<Error>,
 }
 
@@ -58,6 +62,10 @@ impl Redirect {
             status: StatusCode::FOUND,
             query: None,
             fragment: None,
+            #[cfg(feature = "session")]
+            flash: Vec::new(),
+            #[cfg(feature = "session")]
+            with_input: false,
             failure: None,
         }
     }
@@ -83,9 +91,10 @@ impl Redirect {
     /// Redirects back to the page the request came from.
     ///
     /// The previous page is the request's `Referer` when it is on the
-    /// request's own origin, and `/` otherwise, so a forged `Referer` can't
-    /// send the user to another site. The location is chosen when the
-    /// controller or middleware returning the redirect finishes.
+    /// request's own origin, then, with the `session` feature, the session's
+    /// previous URL, and `/` otherwise, so a forged `Referer` can't send the
+    /// user to another site. The location is chosen when the controller or
+    /// middleware returning the redirect finishes.
     pub fn back() -> Self {
         Self::new(Target::Back)
     }
@@ -126,6 +135,43 @@ impl Redirect {
         self
     }
 
+    /// Flashes a value to the session for the next request, such as a status
+    /// message for the page the redirect leads to.
+    ///
+    /// ```rust
+    /// use kavi::http::Redirect;
+    ///
+    /// let saved = Redirect::back().with("status", "Profile updated!");
+    /// ```
+    ///
+    /// A value that can't be serialized as JSON, or a request without a
+    /// session, fails the redirect with a `500`. Available with the `session`
+    /// feature.
+    #[cfg(feature = "session")]
+    pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        match serde_json::to_value(value) {
+            Ok(value) => self.flash.push((key.into(), value)),
+            Err(error) => self.fail(Error::internal(error)),
+        }
+        self
+    }
+
+    /// Flashes the request's input to the session as old input, which the
+    /// next page reads with [`RequestExt::old`](crate::http::RequestExt::old).
+    ///
+    /// The input is the form or JSON body the controller already read, as
+    /// the client sent it. Uploaded files and the top-level `password`,
+    /// `password_confirmation`, and `current_password` fields are never
+    /// flashed, nor the paths given to
+    /// [`Configuration::dont_flash`](crate::foundation::Configuration::dont_flash).
+    /// A body nothing read flashes nothing. Available with the `session`
+    /// feature.
+    #[cfg(feature = "session")]
+    pub fn with_input(mut self) -> Self {
+        self.with_input = true;
+        self
+    }
+
     /// Returns the redirect's status.
     #[inline]
     pub fn status_code(&self) -> StatusCode {
@@ -151,7 +197,9 @@ impl IntoResponse for Redirect {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
-        match self.target {
+        #[cfg(feature = "session")]
+        let (flash, with_input) = (self.flash, self.with_input);
+        let response = match self.target {
             Target::To(location) => respond(
                 self.status,
                 &locate(&location, self.query.as_ref(), self.fragment.as_deref()),
@@ -165,7 +213,18 @@ impl IntoResponse for Redirect {
                 }));
                 Ok(response)
             }
-        }
+        };
+        #[cfg(feature = "session")]
+        let response = response.map(|mut response| {
+            if !flash.is_empty() {
+                response.extensions_mut().insert(crate::session::flash::Flash(flash));
+            }
+            if with_input {
+                response.extensions_mut().insert(crate::session::flash::FlashInput);
+            }
+            response
+        });
+        response
     }
 }
 
@@ -180,7 +239,9 @@ pub(crate) struct Back {
 impl Back {
     /// Builds the redirect from the request's same-origin `Referer`.
     pub(crate) fn complete(self, request: &Request) -> Result<Response, Error> {
-        let previous = previous_page(request).unwrap_or_else(|| "/".to_owned());
+        let previous = previous_page(request)
+            .or_else(session_previous_page)
+            .unwrap_or_else(|| "/".to_owned());
         respond(
             self.status,
             &locate(&previous, self.query.as_ref(), self.fragment.as_deref()),
@@ -200,6 +261,18 @@ fn previous_page(request: &Request) -> Option<String> {
         // A path-only referer is relative to this origin, unless it is protocol-relative.
         None => (path.starts_with('/') && !path.starts_with("//")).then(|| path.to_owned()),
     }
+}
+
+/// The path and query of the session's previous URL, which the session recorded on this origin.
+#[cfg(feature = "session")]
+fn session_previous_page() -> Option<String> {
+    let previous: Uri = crate::session::Session::current()?.previous_url()?.parse().ok()?;
+    previous.path_and_query().map(|path| path.as_str().to_owned())
+}
+
+#[cfg(not(feature = "session"))]
+fn session_previous_page() -> Option<String> {
+    None
 }
 
 /// Applies a query addition and a fragment to a location.

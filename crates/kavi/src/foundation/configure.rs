@@ -189,6 +189,22 @@ impl Configuration {
         self
     }
 
+    /// Never flashes these input fields to the session as old input, by
+    /// dot-notation path such as `card.number`.
+    ///
+    /// The top-level `password`, `password_confirmation`, and
+    /// `current_password` fields and uploaded files are never flashed
+    /// already. Available with the `session` feature.
+    #[cfg(feature = "session")]
+    pub fn dont_flash<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.errors.add_dont_flash(paths.into_iter().map(Into::into));
+        self
+    }
+
     /// Replaces the handler that reports and renders failures.
     ///
     /// It receives returned [`Error`] values, framework rejections such as

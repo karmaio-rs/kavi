@@ -5,8 +5,8 @@ use crate::{
     http::{Request, RequestExt, Response},
 };
 
-/// Fields [`trim_strings`] leaves as they are by default.
-const PASSWORDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
+/// Fields [`trim_strings`] leaves as they are by default, and old input never flashes.
+pub(crate) const PASSWORDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
 
 /// The fields [`trim_strings`] leaves untrimmed.
 ///

@@ -80,6 +80,18 @@ pub trait ResponseExt: IntoResponse + Sized {
     fn without_cookie(self, cookie: impl Into<RemovalCookie<'static>>) -> WithParts<Self> {
         WithParts::new(self).without_cookie(cookie)
     }
+
+    /// Flashes a value to the session for the next request, as
+    /// [`Redirect::with`](crate::http::Redirect::with) does, for a response
+    /// that leads to another page without being a redirect.
+    ///
+    /// A value that can't be serialized as JSON, or a request without a
+    /// session, fails the response with a `500`. Available with the `session`
+    /// feature.
+    #[cfg(feature = "session")]
+    fn with(self, key: impl Into<String>, value: impl serde::Serialize) -> WithParts<Self> {
+        WithParts::new(self).with(key, value)
+    }
 }
 
 impl<T: IntoResponse> ResponseExt for T {}
@@ -98,6 +110,8 @@ pub struct WithParts<T> {
     headers: HeaderMap,
     #[cfg(feature = "cookies")]
     cookies: Vec<ResponseCookie<'static>>,
+    #[cfg(feature = "session")]
+    flash: Vec<(String, serde_json::Value)>,
     failure: Option<Error>,
 }
 
@@ -109,6 +123,8 @@ impl<T> WithParts<T> {
             headers: HeaderMap::new(),
             #[cfg(feature = "cookies")]
             cookies: Vec::new(),
+            #[cfg(feature = "session")]
+            flash: Vec::new(),
             failure: None,
         }
     }
@@ -178,6 +194,16 @@ impl<T> WithParts<T> {
         self.with_cookie(ResponseCookie::from(cookie.into()))
     }
 
+    /// Flashes a value to the session for the next request.
+    #[cfg(feature = "session")]
+    pub fn with(mut self, key: impl Into<String>, value: impl serde::Serialize) -> Self {
+        match serde_json::to_value(value) {
+            Ok(value) => self.flash.push((key.into(), value)),
+            Err(error) => self.fail(error),
+        }
+        self
+    }
+
     /// Applies the adjustments to a converted response.
     fn apply(
         status: Option<StatusCode>,
@@ -204,6 +230,19 @@ impl<T> WithParts<T> {
         }
         response
     }
+
+    /// Adds flashed values to the response, for the boundary to flash.
+    #[cfg(feature = "session")]
+    fn apply_flash(flash: Vec<(String, serde_json::Value)>, mut response: Response) -> Response {
+        if !flash.is_empty() {
+            response
+                .extensions_mut()
+                .get_or_insert_default::<crate::session::flash::Flash>()
+                .0
+                .extend(flash);
+        }
+        response
+    }
 }
 
 impl<T: IntoResponse> IntoResponse for WithParts<T> {
@@ -221,18 +260,23 @@ impl<T: IntoResponse> IntoResponse for WithParts<T> {
             headers,
             #[cfg(feature = "cookies")]
             cookies,
+            #[cfg(feature = "session")]
+            flash,
             failure,
         } = self;
         if let Some(failure) = failure {
             return Err(failure);
         }
         let response = inner.into_outcome()?;
-        Ok(Self::apply(
+        let response = Self::apply(
             status,
             headers,
             #[cfg(feature = "cookies")]
             cookies,
             response,
-        ))
+        );
+        #[cfg(feature = "session")]
+        let response = Self::apply_flash(flash, response);
+        Ok(response)
     }
 }

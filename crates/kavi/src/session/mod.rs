@@ -29,6 +29,7 @@
 
 mod config;
 pub(crate) mod drivers;
+pub(crate) mod flash;
 mod middleware;
 mod path;
 mod store;

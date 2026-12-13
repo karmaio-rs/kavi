@@ -57,6 +57,8 @@ pub use error::{InputError, InvalidInput};
 pub use kavi_macros::Input;
 pub use upload::UploadedFile;
 
+#[cfg(feature = "session")]
+pub(crate) use body::loaded;
 pub(crate) use body::{load, take};
 pub(crate) use form::encode;
 pub(crate) use transform::register as register_transform;

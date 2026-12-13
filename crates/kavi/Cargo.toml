@@ -22,6 +22,7 @@ edition.workspace = true
 default = []
 cookies = ["dep:biscotti"]
 crypt = ["dep:aes-gcm", "dep:getrandom"]
+session = ["cookies", "crypt"]
 typed-headers = ["dep:headers"]
 server = ["karmaio/net"]
 

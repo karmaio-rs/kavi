@@ -236,6 +236,28 @@ pub(crate) fn fill(bytes: &mut [u8]) -> Result<(), RandomError> {
     getrandom::fill(bytes).map_err(RandomError)
 }
 
+/// Returns `length` random ASCII letters and digits, for identifiers and tokens.
+///
+/// # Errors
+/// Returns [`RandomError`] when the operating system can't provide random bytes.
+pub(crate) fn random_alphanumeric(length: usize) -> Result<String, RandomError> {
+    const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    // 248 is the largest multiple of 62 a byte holds, so accepted bytes are uniform.
+    const ACCEPTED: u8 = 248;
+    let mut text = String::with_capacity(length);
+    let mut bytes = [0; 64];
+    while text.len() < length {
+        fill(&mut bytes)?;
+        for byte in bytes.into_iter().filter(|byte| *byte < ACCEPTED) {
+            if text.len() == length {
+                break;
+            }
+            text.push(char::from(ALPHABET[usize::from(byte % 62)]));
+        }
+    }
+    Ok(text)
+}
+
 /// The application has no encryption key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

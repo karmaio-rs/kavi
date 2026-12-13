@@ -63,6 +63,8 @@ pub mod http;
 pub mod prelude;
 pub mod routing;
 pub mod services;
+#[cfg(feature = "session")]
+pub mod session;
 pub mod support;
 pub mod task;
 pub mod url;

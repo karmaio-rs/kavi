@@ -354,6 +354,8 @@ impl Configuration {
         let mut sections = Sections::new();
         sections.add::<AppConfig>();
         sections.add::<crate::http::input::InputConfig>();
+        #[cfg(feature = "session")]
+        sections.add::<crate::session::SessionConfig>();
         for provider in &self.providers {
             provider.config(&mut sections);
         }

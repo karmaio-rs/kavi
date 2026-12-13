@@ -393,6 +393,26 @@ pub trait RequestExt {
     #[cfg(feature = "cookies")]
     async fn cookie(&self, name: &str) -> Option<String>;
 
+    /// Returns the request's session.
+    ///
+    /// `start_session` reads the session before the controller runs and saves
+    /// it once the response is ready. Available with the `session` feature.
+    ///
+    /// # Errors
+    /// Returns a `500` with a [`NoSession`](crate::session::NoSession) source
+    /// when `start_session` didn't run for this request.
+    #[cfg(feature = "session")]
+    fn session(&self) -> Result<crate::session::Session, Error>;
+
+    /// Returns the input a previous form submission flashed to the session,
+    /// at a dot-notation path such as `email` or `address.city`, as
+    /// [`Session::old`](crate::session::Session::old) does.
+    ///
+    /// Returns `None` without a session, when the field wasn't flashed, or
+    /// when its value isn't a `T`. Available with the `session` feature.
+    #[cfg(feature = "session")]
+    fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T>;
+
     /// Runs an asynchronous metadata extractor.
     ///
     /// The request is borrowed immutably. Its head, extensions, and body remain
@@ -674,6 +694,17 @@ impl RequestExt for Request {
             Ok(processor) => super::cookies::read(self, &processor, name),
             Err(_) => super::cookies::read(self, &Processor::from(super::cookies::ProcessorConfig::default()), name),
         }
+    }
+
+    #[cfg(feature = "session")]
+    #[inline]
+    fn session(&self) -> Result<crate::session::Session, Error> {
+        crate::session::of_request()
+    }
+
+    #[cfg(feature = "session")]
+    fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
+        crate::session::Session::current()?.old(path)
     }
 
     #[inline]

@@ -287,14 +287,21 @@ pub trait RequestExt {
     ///
     /// Fields are parsed from text and nest by their bracketed names, as in a
     /// form: `?page=2&filter[status]=open`. Registered input transforms, such
-    /// as [`trim_strings`](super::middleware::trim_strings), apply.
+    /// as [`trim_strings`](super::middleware::trim_strings), apply. The
+    /// struct's rules and `check` hook run as for [`Self::parse`], which makes
+    /// reading async.
+    ///
+    /// A struct marked `#[input(lenient)]` never fails on a field: a field
+    /// that doesn't fit or fails a rule falls back to its default, or to
+    /// `None`. Use it for filters and sorting, where a stale link should still
+    /// show the page.
     ///
     /// # Errors
     /// Returns [`InvalidInput`](input::InvalidInput) as a `400` when the query
     /// string doesn't fit `T`: a bad query string is a bad link, with no form
     /// to send back. A malformed field name, such as `a[b`, or more fields
     /// than the `input` section allows, also fails.
-    fn query<T: Input>(&self) -> Result<T, Error>;
+    async fn query<T: Input>(&self) -> Result<T, Error>;
 
     /// Reads a form or a JSON object from the body into an [`Input`] struct.
     ///
@@ -306,22 +313,28 @@ pub trait RequestExt {
     /// The first body read loads the whole body under its ceiling, set by
     /// [`body_limit`](super::middleware::body_limit) and 2 MiB without it, and
     /// later reads share it, so middleware and the controller may both read it.
-    /// Registered input transforms apply to text as it's read.
+    /// Registered input transforms apply to text as it's read. The struct's
+    /// `#[validate(..)]` rules run, then its `check` hook once every field is
+    /// valid.
     ///
     /// # Errors
-    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, naming the
-    /// field that doesn't fit `T`. A body that is neither a form nor JSON is a
+    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, listing every
+    /// field that doesn't fit `T` or fails a rule, or the errors its `check`
+    /// hook returned. A browser with a session is redirected back to the form
+    /// instead, by the error handler; see [`crate::validation::respond`]. A
+    /// body that is neither a form nor JSON is a
     /// `415`, malformed JSON or field names a `400`, a body or form over its
     /// limits a `413`, and a body already taken with [`Self::take_body`] a `500`.
     async fn parse<T: Input>(&mut self) -> Result<T, Error>;
 
     /// Reads a JSON body of any shape `T` accepts: an [`Input`] struct, or a list of them.
     ///
-    /// The body loads and is shared as for [`Self::parse`].
+    /// The body loads and is shared as for [`Self::parse`], and the rules and
+    /// `check` hooks of the structs it holds run as they do there.
     ///
     /// # Errors
-    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, when the JSON
-    /// doesn't fit `T`, a `415` when the body isn't JSON, and a `400` when it
+    /// Returns [`InvalidInput`](input::InvalidInput), a `422`, listing every
+    /// problem in the JSON, a `415` when the body isn't JSON, and a `400` when it
     /// doesn't parse. Loading fails as for [`Self::parse`].
     async fn json<T: JsonInput>(&mut self) -> Result<T, Error>;
 
@@ -656,17 +669,20 @@ impl RequestExt for Request {
             .is_some_and(|route| route.is(controller))
     }
 
-    #[inline]
-    fn query<T: Input>(&self) -> Result<T, Error> {
-        input::decode_query(self.uri().query().unwrap_or_default())
+    async fn query<T: Input>(&self) -> Result<T, Error> {
+        let value = input::decode_query(self.uri().query().unwrap_or_default())?;
+        input::checked(value, self, http::StatusCode::BAD_REQUEST).await
     }
 
     async fn parse<T: Input>(&mut self) -> Result<T, Error> {
-        input::load(self).await?.parse()
+        crate::validation::record_form(T::FORM);
+        input::load(self).await?.parse(self).await
     }
 
     async fn json<T: JsonInput>(&mut self) -> Result<T, Error> {
-        input::load(self).await?.json()
+        // JSON isn't a form, so its errors are flashed under no form name.
+        crate::validation::record_form(None);
+        input::load(self).await?.json(self).await
     }
 
     async fn content(&mut self) -> Result<Option<Bytes>, Error> {

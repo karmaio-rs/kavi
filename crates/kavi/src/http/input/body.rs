@@ -10,6 +10,7 @@ use bytes::Bytes;
 use super::{
     Input, JsonInput,
     config::InputConfig,
+    decode::Decode,
     error::{DeError, Expect, InputError, Problem},
     form::{self, FormProblem, Group},
     form_de,
@@ -20,7 +21,7 @@ use super::{
 };
 use crate::{
     Error, context,
-    http::{Body, HeaderMap, Request, body::DEFAULT_BODY_LIMIT},
+    http::{Body, HeaderMap, Request, StatusCode, body::DEFAULT_BODY_LIMIT},
 };
 
 /// How a loaded body is encoded, from its `Content-Type` header.
@@ -92,15 +93,16 @@ impl LoadedBody {
     }
 
     /// Reads a form or a JSON object into `T`, as
-    /// [`RequestExt::parse`](crate::http::RequestExt::parse) does.
+    /// [`RequestExt::parse`](crate::http::RequestExt::parse) does, running
+    /// `T`'s rules and its `check` hook.
     ///
     /// # Errors
-    /// Returns [`InvalidInput`](super::InvalidInput), a `422`, when the input
-    /// doesn't fit `T`, and an [`InputError`] when the body can't be read as
-    /// input: a `415` for a body that is neither a form nor JSON, and a `400`
-    /// for malformed JSON or field names.
-    pub fn parse<T: Input>(&self) -> Result<T, Error> {
-        match self.format {
+    /// Returns [`InvalidInput`](super::InvalidInput), a `422`, listing every
+    /// field that doesn't fit `T` or fails a rule, and an [`InputError`] when
+    /// the body can't be read as input: a `415` for a body that is neither a
+    /// form nor JSON, and a `400` for malformed JSON or field names.
+    pub async fn parse<T: Input>(&self, request: &Request) -> Result<T, Error> {
+        let value = match self.format {
             BodyFormat::Json => {
                 let starts_object = self
                     .raw
@@ -111,44 +113,49 @@ impl LoadedBody {
                     let invalid = DeError::at(&Chain::Root, Problem::Mismatch(Some(Expect::Object)));
                     return Err(invalid.into_invalid().into());
                 }
-                self.decode_json()
+                self.decode_json()?
             }
-            BodyFormat::UrlEncoded | BodyFormat::Multipart => self.decode_form(self.form()?),
-            BodyFormat::Other if self.is_empty() => self.decode_form(&Group::default()),
-            BodyFormat::Other => Err(InputError::UnsupportedType {
-                expected: "a form or a JSON body",
+            BodyFormat::UrlEncoded | BodyFormat::Multipart => self.decode_form(self.form()?)?,
+            BodyFormat::Other if self.is_empty() => self.decode_form(&Group::default())?,
+            BodyFormat::Other => {
+                return Err(InputError::UnsupportedType {
+                    expected: "a form or a JSON body",
+                }
+                .into());
             }
-            .into()),
-        }
+        };
+        super::checked(value, request, StatusCode::UNPROCESSABLE_ENTITY).await
     }
 
     /// Reads JSON of any shape `T` accepts, as
-    /// [`RequestExt::json`](crate::http::RequestExt::json) does.
+    /// [`RequestExt::json`](crate::http::RequestExt::json) does, running the
+    /// rules and `check` hooks of the structs it holds.
     ///
     /// # Errors
     /// Returns [`InvalidInput`](super::InvalidInput), a `422`, when the JSON
-    /// doesn't fit `T`, a `415` when the body isn't JSON, and a `400` when it
-    /// doesn't parse.
-    pub fn json<T: JsonInput>(&self) -> Result<T, Error> {
+    /// doesn't fit `T` or fails a rule, a `415` when the body isn't JSON, and a
+    /// `400` when it doesn't parse.
+    pub async fn json<T: JsonInput>(&self, request: &Request) -> Result<T, Error> {
         if self.format != BodyFormat::Json {
             return Err(InputError::UnsupportedType {
                 expected: "a JSON body",
             }
             .into());
         }
-        self.decode_json()
+        let value = self.decode_json()?;
+        super::checked(value, request, StatusCode::UNPROCESSABLE_ENTITY).await
     }
 
-    fn decode_json<T: serde::de::DeserializeOwned>(&self) -> Result<T, Error> {
+    fn decode_json<T: Decode>(&self) -> Result<T, Error> {
         let raw = self.raw.as_deref().unwrap_or_default();
         json::decode(raw, Transforms::current()).map_err(|failure| match failure {
-            Failure::Field(error) => error.into_invalid().into(),
+            Failure::Field(errors) => errors.into(),
             Failure::Syntax(error) => InputError::Json(error).into(),
         })
     }
 
-    fn decode_form<T: Input>(&self, group: &Group) -> Result<T, Error> {
-        form_de::decode(group, &Transforms::current()).map_err(|error| error.into_invalid().into())
+    fn decode_form<T: Decode>(&self, group: &Group) -> Result<T, Error> {
+        form_de::decode(group, &Transforms::current()).map_err(Error::from)
     }
 
     /// Returns the form tree, parsing a URL-encoded body on first use.
@@ -179,7 +186,8 @@ impl LoadedBody {
     pub(crate) fn token_field(&self) -> Option<String> {
         match self.format {
             BodyFormat::Json => {
-                let body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(self.raw.as_deref()?).ok()?;
+                let body: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_slice(self.raw.as_deref()?).ok()?;
                 body.get(crate::session::TOKEN)?.as_str().map(str::to_owned)
             }
             _ => self.form_text(crate::session::TOKEN).map(str::to_owned),

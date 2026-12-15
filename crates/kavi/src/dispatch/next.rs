@@ -55,7 +55,16 @@ impl<'a> Next<'a> {
         let errors = self.errors;
         match self.try_run(request).await {
             Ok(response) => response,
-            Err(error) => errors.respond(error, request),
+            Err(error) => {
+                // A rendered failure may flash to the session or redirect
+                // back, so it's completed while an enclosing middleware, such
+                // as the one saving the session, can still see it.
+                let response = errors.respond(error, request);
+                match crate::http::response::complete(Ok(response), request).await {
+                    Ok(response) => response,
+                    Err(error) => errors.respond(error, request),
+                }
+            }
         }
     }
 

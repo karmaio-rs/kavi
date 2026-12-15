@@ -13,6 +13,7 @@ use crate::http::{
     body::{BodyLimitExceeded, CollectError},
     multipart::MultipartError,
 };
+use crate::validation::message::{Message, humanize};
 
 /// Input that doesn't fit its type, with messages by field path.
 ///
@@ -37,9 +38,13 @@ use crate::http::{
 ///     InvalidInput::new().with("email", "That email address is already taken.").into()
 /// }
 /// ```
+/// How many fields reading input records messages for, at most.
+pub(crate) const MAX_FAILED_FIELDS: usize = 1_000;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InvalidInput {
     fields: Vec<(String, Vec<String>)>,
+    form: Option<&'static str>,
 }
 
 impl InvalidInput {
@@ -63,6 +68,84 @@ impl InvalidInput {
         match self.fields.iter_mut().find(|(name, _)| *name == field) {
             Some((_, messages)) => messages.push(message),
             None => self.fields.push((field, vec![message])),
+        }
+    }
+
+    /// Adds every message of `other`, after the messages already here.
+    pub fn extend(&mut self, other: InvalidInput) {
+        for (field, messages) in other.fields {
+            for message in messages {
+                self.add(field.clone(), message);
+            }
+        }
+    }
+
+    /// Returns the errors with every field moved under `prefix`, such as
+    /// `items.2`, for errors found inside a nested value.
+    #[must_use]
+    pub(crate) fn nested(mut self, prefix: &str) -> Self {
+        if !prefix.is_empty() {
+            for (field, _) in &mut self.fields {
+                *field = if field.is_empty() {
+                    prefix.to_owned()
+                } else {
+                    format!("{prefix}.{field}")
+                };
+            }
+        }
+        self
+    }
+
+    /// Removes and returns the messages recorded at `path` and under it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn take_under(&mut self, path: &str) -> Self {
+        let (taken, kept) = std::mem::take(&mut self.fields)
+            .into_iter()
+            .partition(|(field, _)| is_under(field, path));
+        self.fields = kept;
+        Self {
+            fields: taken,
+            form: None,
+        }
+    }
+
+    /// Names the form the errors belong to, so they're flashed under it.
+    ///
+    /// Errors from reading a struct with `#[input(form = "..")]` belong to
+    /// that form already. Name the form of errors a handler builds itself,
+    /// when the page has more than one form.
+    #[must_use]
+    pub fn for_form(mut self, form: &'static str) -> Self {
+        self.form = Some(form);
+        self
+    }
+
+    /// Returns the form the errors belong to, if they were given one.
+    #[inline]
+    pub fn form(&self) -> Option<&'static str> {
+        self.form
+    }
+
+    /// Adds a message while reading input, unless [`MAX_FAILED_FIELDS`]
+    /// fields already have one.
+    ///
+    /// Input holding one bad value in each of many list items would otherwise
+    /// build a message for every item. Messages beyond the limit are dropped,
+    /// but a set of errors that has one keeps it, so it still shows a failure.
+    pub(crate) fn record(&mut self, field: String, message: String) {
+        if self.fields.len() >= MAX_FAILED_FIELDS {
+            return;
+        }
+        self.add(field, message);
+    }
+
+    /// Adds every message of `other`, as [`Self::record`] does.
+    pub(crate) fn absorb(&mut self, other: InvalidInput) {
+        for (field, messages) in other.fields {
+            for message in messages {
+                self.record(field.clone(), message);
+            }
         }
     }
 
@@ -112,6 +195,30 @@ impl Serialize for InvalidInput {
             map.serialize_entry(field, messages)?;
         }
         map.end()
+    }
+}
+
+impl<'de> de::Deserialize<'de> for InvalidInput {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+
+        impl<'de> de::Visitor<'de> for Fields {
+            type Value = InvalidInput;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a map of fields to messages")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<InvalidInput, A::Error> {
+                let mut errors = InvalidInput::new();
+                while let Some((field, messages)) = map.next_entry::<String, Vec<String>>()? {
+                    errors.fields.push((field, messages));
+                }
+                Ok(errors)
+            }
+        }
+
+        deserializer.deserialize_map(Fields)
     }
 }
 
@@ -188,7 +295,7 @@ pub(crate) enum Expect {
 }
 
 /// What was wrong with one value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Problem {
     /// The value is missing or null.
     Required,
@@ -205,7 +312,7 @@ pub(crate) enum Problem {
 }
 
 /// A decoding failure, and where it happened once a decoder locates it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct DeError {
     path: Option<String>,
     child: Option<String>,
@@ -231,7 +338,8 @@ impl DeError {
         }
     }
 
-    fn unlocated(problem: Problem, child: Option<String>) -> Self {
+    /// A failure whose location the caller supplies later.
+    pub(crate) fn unlocated(problem: Problem, child: Option<String>) -> Self {
         Self {
             path: None,
             child,
@@ -254,16 +362,35 @@ impl DeError {
 
     /// Converts the failure into the field error it reports.
     pub(crate) fn into_invalid(self) -> InvalidInput {
-        let path = self.path.unwrap_or_default();
-        let message = message(&path, &self.problem);
+        let path = self.path.clone().unwrap_or_default();
+        let message = self.problem.message().render(&humanize(&path));
         InvalidInput::new().with(path, message)
+    }
+
+    /// Returns where the failure happened, under the path it was found at.
+    ///
+    /// A failure no decoder located happened at `at`; one a type's visitor
+    /// raised for a child, such as a missing field, happened below it.
+    pub(crate) fn path_under(&self, at: &str) -> String {
+        match (&self.path, &self.child) {
+            (Some(path), _) => path.clone(),
+            (None, Some(child)) if at.is_empty() => child.clone(),
+            (None, Some(child)) => format!("{at}.{child}"),
+            (None, None) => at.to_owned(),
+        }
+    }
+
+    /// Returns what was wrong.
+    #[inline]
+    pub(crate) fn problem(&self) -> &Problem {
+        &self.problem
     }
 }
 
 impl fmt::Display for DeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.as_deref().unwrap_or_default();
-        f.write_str(&message(path, &self.problem))
+        f.write_str(&self.problem.message().render(&humanize(path)))
     }
 }
 
@@ -307,30 +434,40 @@ impl de::Error for DeError {
     }
 }
 
-/// The message for a problem at `path`, such as "The email field is required."
-fn message(path: &str, problem: &Problem) -> String {
-    let subject = if path.is_empty() {
-        String::from("The input")
-    } else {
-        format!("The {} field", path.replace('_', " "))
-    };
-    let predicate = match problem {
-        Problem::Required => "is required",
-        Problem::Mismatch(expect) => match expect.unwrap_or(Expect::Value) {
-            Expect::Boolean => "must be true or false",
-            Expect::Integer => "must be an integer",
-            Expect::Number => "must be a number",
-            Expect::Text => "must be a string",
-            Expect::List => "must be a list",
-            Expect::Object => "must be an object",
-            Expect::File => "must be a file",
-            Expect::Choice => "is not one of the allowed values",
-            Expect::Value => "is invalid",
-        },
-        Problem::UnknownChoice => "is not one of the allowed values",
-        Problem::UnknownField => "is not allowed",
-        Problem::Length => "has the wrong number of items",
-        Problem::Invalid => "is invalid",
-    };
-    format!("{subject} {predicate}.")
+/// Returns whether `field` is `path` or a path inside it.
+fn is_under(field: &str, path: &str) -> bool {
+    path.is_empty()
+        || field
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+impl Problem {
+    /// The message for the problem, with `:attribute` naming the field.
+    pub(crate) fn message(&self) -> Message {
+        Message::new(match self {
+            Self::Required => "The :attribute field is required.",
+            Self::Mismatch(expect) => match expect.unwrap_or(Expect::Value) {
+                Expect::Boolean => "The :attribute field must be true or false.",
+                Expect::Integer => "The :attribute field must be an integer.",
+                Expect::Number => "The :attribute field must be a number.",
+                Expect::Text => "The :attribute field must be a string.",
+                Expect::List => "The :attribute field must be a list.",
+                Expect::Object => "The :attribute field must be an object.",
+                Expect::File => "The :attribute field must be a file.",
+                Expect::Choice => "The selected :attribute is invalid.",
+                Expect::Value => "The :attribute field is invalid.",
+            },
+            Self::UnknownChoice => "The selected :attribute is invalid.",
+            Self::UnknownField => "The :attribute field is not allowed.",
+            Self::Length => "The :attribute field has the wrong number of items.",
+            Self::Invalid => "The :attribute field is invalid.",
+        })
+    }
+
+    /// Returns whether the problem is a value that doesn't fit its type, which a
+    /// field's `invalid` message replaces.
+    pub(crate) fn is_type_mismatch(&self) -> bool {
+        !matches!(self, Self::Required | Self::UnknownField)
+    }
 }

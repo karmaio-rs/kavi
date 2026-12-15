@@ -55,8 +55,8 @@ impl<'r, T: JsonInput> FromRequestBody<'r> for Json<T> {
     type Error = Error;
 
     #[inline]
-    async fn from_body(_: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error> {
-        body.json().map(Json)
+    async fn from_body(request: &'r Request, body: &LoadedBody) -> Result<Self, Self::Error> {
+        body.json(request).await.map(Json)
     }
 }
 
@@ -137,7 +137,7 @@ impl<'r, 'o, T: Input, O: ?Sized> FromRequestHead<'r, 'o, O> for Query<T> {
 
     #[inline]
     async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
-        super::RequestExt::query(request).map(Query)
+        super::RequestExt::query(request).await.map(Query)
     }
 }
 

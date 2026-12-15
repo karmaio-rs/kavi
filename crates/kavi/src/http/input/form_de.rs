@@ -9,11 +9,13 @@
 use std::borrow::Cow;
 
 use serde::de::{
-    self, DeserializeOwned, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
-    Visitor, value::CowStrDeserializer,
+    self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess, Visitor,
+    value::CowStrDeserializer,
 };
 
 use super::{
+    InvalidInput,
+    decode::{self, Catch, Decode},
     error::{DeError, Expect, Problem},
     form::{Group, Key, Node},
     path::Chain,
@@ -21,14 +23,17 @@ use super::{
     upload::{self, UploadedFile},
 };
 
-/// Decodes `T` from the tree's root group.
-pub(crate) fn decode<T: DeserializeOwned>(root: &Group, transforms: &Transforms) -> Result<T, DeError> {
+/// Decodes `T` from the tree's root group, collecting every error.
+pub(crate) fn decode<T: Decode>(root: &Group, transforms: &Transforms) -> Result<T, InvalidInput> {
     let chain = Chain::Root;
-    T::deserialize(ValueDe {
+    decode::reset();
+    let partial = <T::Partial as de::Deserialize>::deserialize(ValueDe {
         value: Resolved::Group(root),
         chain: &chain,
         transforms,
     })
+    .map_err(DeError::into_invalid)?;
+    decode::finish_root(partial)
 }
 
 /// A node after its text has been transformed.
@@ -210,6 +215,14 @@ impl<'de> de::Deserializer<'de> for ValueDe<'de, '_> {
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value, DeError> {
+        if name == decode::LEAF || name == decode::SHAPE {
+            // The tree's values are independent, so a failed one is caught and
+            // the partial value carries it while decoding goes on.
+            let chain = self.chain;
+            return visitor.visit_newtype_struct(Catch::new(self, move |error: &DeError| {
+                decode::catch(error.clone().locate(chain, None));
+            }));
+        }
         if name != upload::MARKER {
             return visitor.visit_newtype_struct(self);
         }

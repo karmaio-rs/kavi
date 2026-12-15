@@ -15,12 +15,15 @@ use std::{
 };
 
 use serde::de::{
-    self, DeserializeOwned, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
-    Visitor,
+    self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess, Visitor,
     value::{MapAccessDeserializer, SeqAccessDeserializer},
 };
 
+use serde_json::value::RawValue;
+
 use super::{
+    InvalidInput,
+    decode::{self, Catch, Decode},
     error::{DeError, Expect, Problem},
     path::Chain,
     transform::Transforms,
@@ -29,14 +32,14 @@ use super::{
 
 /// Why a JSON body didn't decode.
 pub(crate) enum Failure {
-    /// A value didn't fit its type.
-    Field(DeError),
+    /// Values didn't fit their types or rules.
+    Field(InvalidInput),
     /// The bytes aren't JSON.
     Syntax(serde_json::Error),
 }
 
-/// Decodes `T` from a JSON document.
-pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], transforms: Transforms) -> Result<T, Failure> {
+/// Decodes `T` from a JSON document, collecting every error.
+pub(crate) fn decode<T: Decode>(bytes: &[u8], transforms: Transforms) -> Result<T, Failure> {
     let track = Track {
         transforms,
         stash: RefCell::new(None),
@@ -44,22 +47,21 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], transforms: Transforms) 
     };
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let chain = Chain::Root;
-    let decoded = T::deserialize(Tracked {
+    decode::reset();
+    let partial = <T::Partial as de::Deserialize>::deserialize(Tracked {
         inner: &mut deserializer,
         chain: &chain,
         track: &track,
     })
     .and_then(|value| deserializer.end().map(|()| value));
-    decoded.map_err(|error| {
-        if let Some(fault) = track.stash.into_inner() {
-            Failure::Field(fault)
-        } else if error.is_data() {
-            let (path, expect) = track.failed_at.into_inner().unwrap_or_default();
-            Failure::Field(DeError::at_path(path, Problem::Mismatch(expect)))
+    let partial = partial.map_err(|error| {
+        if error.is_data() {
+            Failure::Field(track.classify(&chain, &error).into_invalid())
         } else {
             Failure::Syntax(error)
         }
-    })
+    })?;
+    decode::finish_root(partial).map_err(Failure::Field)
 }
 
 /// State shared by every wrapper during one decode.
@@ -79,6 +81,24 @@ impl Track {
         error
     }
 
+    /// Classifies the data error `serde_json` returned for a value at `chain`,
+    /// and forgets what was noted on the way, ready for the next value.
+    fn classify(&self, chain: &Chain<'_>, error: &serde_json::Error) -> DeError {
+        let failed_at = self.failed_at.take();
+        if let Some(fault) = self.stash.take() {
+            return fault;
+        }
+        let _ = error;
+        let (path, expect) = failed_at.unwrap_or_else(|| (chain.render(None), None));
+        DeError::at_path(path, Problem::Mismatch(expect))
+    }
+
+    /// Forgets failures noted while an earlier value decoded.
+    fn reset(&self) {
+        self.stash.take();
+        self.failed_at.take();
+    }
+
     /// Notes where an inner error surfaced first, and returns it unchanged.
     fn failed<E>(&self, chain: &Chain<'_>, expect: Expect, error: E) -> E {
         self.failed_at
@@ -90,7 +110,7 @@ impl Track {
 
 /// A failure inside a wrapped accessor: a classified one, or a `serde_json`
 /// error waiting in the caller's cell.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Fault {
     Held,
     De(DeError),
@@ -234,6 +254,31 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Tracked<'_, D> {
             // Only a multipart form carries files.
             return Err(track.stash(DeError::at(chain, Problem::Mismatch(Some(Expect::File)))));
         }
+        if name == decode::LEAF {
+            // The leaf's bytes are read whole first, so a value that fails part
+            // way through never leaves the parser inside it. The leaf is then
+            // decoded from those bytes, at the same path and with the same
+            // transforms, and a failure is caught for the leaf to carry.
+            let raw = <&'de RawValue as de::Deserialize<'de>>::deserialize(self.inner)?;
+            track.reset();
+            let mut inner = serde_json::Deserializer::from_str(raw.get());
+            let tracked = Tracked {
+                inner: &mut inner,
+                chain,
+                track,
+            };
+            let caught = Catch::new(tracked, |error: &serde_json::Error| {
+                decode::catch(track.classify(chain, error));
+            });
+            return visitor
+                .visit_newtype_struct(caught)
+                .map_err(<D::Error as de::Error>::custom);
+        }
+        if name == decode::SHAPE {
+            // Lists, maps, and structs accept every shape and consume a wrong
+            // one whole, so only malformed JSON fails inside them.
+            return visitor.visit_newtype_struct(self);
+        }
         self.inner
             .deserialize_newtype_struct(name, Wrap::plain(visitor, chain, track, Expect::Value))
             .map_err(|error| track.failed(chain, Expect::Value, error))
@@ -275,7 +320,7 @@ impl<'c, V> Wrap<'c, V> {
     fn call<T, E: de::Error>(
         self,
         held: RefCell<Option<E>>,
-        call: impl FnOnce(V, bool, &Cell<Option<Expect>>) -> Result<T, Fault>,
+        call: impl FnOnce(V, bool, &Cell<Option<Expect>>, &Chain<'_>) -> Result<T, Fault>,
     ) -> Result<T, E> {
         let Self {
             visitor,
@@ -285,7 +330,7 @@ impl<'c, V> Wrap<'c, V> {
             optional,
         } = self;
         let hint = Cell::new(None);
-        let result = call(visitor, optional, &hint);
+        let result = call(visitor, optional, &hint, chain);
         settle(result, held, chain, track, hint.get().unwrap_or(expect))
     }
 }
@@ -293,9 +338,9 @@ impl<'c, V> Wrap<'c, V> {
 macro_rules! visit_scalar {
     ($($method:ident($ty:ty);)*) => {$(
         fn $method<E: de::Error>(self, value: $ty) -> Result<V::Value, E> {
-            self.call(RefCell::new(None), |visitor, optional, hint| {
+            self.call(RefCell::new(None), |visitor, optional, hint, chain| {
                 if optional {
-                    visitor.visit_some(Hint::new(IntoDeserializer::<'de, Fault>::into_deserializer(value), hint))
+                    visitor.visit_some(Hint::new(IntoDeserializer::<'de, Fault>::into_deserializer(value), hint, chain))
                 } else {
                     visitor.$method(value)
                 }
@@ -307,7 +352,7 @@ macro_rules! visit_scalar {
 macro_rules! visit_plain {
     ($($method:ident($ty:ty);)*) => {$(
         fn $method<E: de::Error>(self, value: $ty) -> Result<V::Value, E> {
-            self.call(RefCell::new(None), |visitor, _, _| visitor.$method(value))
+            self.call(RefCell::new(None), |visitor, _, _, _| visitor.$method(value))
         }
     )*};
 }
@@ -348,11 +393,11 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
     }
 
     fn visit_none<E: de::Error>(self) -> Result<V::Value, E> {
-        self.call(RefCell::new(None), |visitor, _, _| visitor.visit_none())
+        self.call(RefCell::new(None), |visitor, _, _, _| visitor.visit_none())
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<V::Value, E> {
-        self.call(RefCell::new(None), |visitor, optional, _| {
+        self.call(RefCell::new(None), |visitor, optional, _, _| {
             if optional {
                 visitor.visit_none()
             } else {
@@ -379,7 +424,7 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
         let held = RefCell::new(None);
-        let items = Items {
+        let mut items = Items {
             inner: seq,
             index: 0,
             chain: self.chain,
@@ -388,8 +433,14 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
         };
         let hint = Cell::new(None);
         let result = if self.optional {
+            // A value that doesn't fit may return without reading the list,
+            // so what's left is read and ignored to keep the parser in step.
             self.visitor
-                .visit_some(Hint::new(SeqAccessDeserializer::new(items), &hint))
+                .visit_some(Hint::new(SeqAccessDeserializer::new(&mut items), &hint, self.chain))
+                .and_then(|value| {
+                    while items.next_element::<de::IgnoredAny>()?.is_some() {}
+                    Ok(value)
+                })
         } else {
             self.visitor.visit_seq(items)
         };
@@ -398,7 +449,7 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
         let held = RefCell::new(None);
-        let fields = Fields {
+        let mut fields = Fields {
             inner: map,
             key: None,
             chain: self.chain,
@@ -407,8 +458,13 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
         };
         let hint = Cell::new(None);
         let result = if self.optional {
+            // As for a list: an object a value didn't read is read and ignored.
             self.visitor
-                .visit_some(Hint::new(MapAccessDeserializer::new(fields), &hint))
+                .visit_some(Hint::new(MapAccessDeserializer::new(&mut fields), &hint, self.chain))
+                .and_then(|value| {
+                    while fields.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                    Ok(value)
+                })
         } else {
             self.visitor.visit_map(fields)
         };
@@ -431,13 +487,17 @@ impl<'de, V: Visitor<'de>> Wrap<'_, V> {
     /// Runs the transforms over a string, then hands the visitor what's left.
     fn text<E: de::Error>(self, text: Cow<'de, str>) -> Result<V::Value, E> {
         let text = self.track.transforms.apply(self.chain, text);
-        self.call(RefCell::new(None), |visitor, optional, hint| match (text, optional) {
-            (None, _) => visitor.visit_none(),
-            (Some(text), true) => {
-                visitor.visit_some(Hint::new(IntoDeserializer::<'de, Fault>::into_deserializer(text), hint))
+        self.call(RefCell::new(None), |visitor, optional, hint, chain| {
+            match (text, optional) {
+                (None, _) => visitor.visit_none(),
+                (Some(text), true) => visitor.visit_some(Hint::new(
+                    IntoDeserializer::<'de, Fault>::into_deserializer(text),
+                    hint,
+                    chain,
+                )),
+                (Some(Cow::Borrowed(text)), false) => visitor.visit_borrowed_str(text),
+                (Some(Cow::Owned(text)), false) => visitor.visit_string(text),
             }
-            (Some(Cow::Borrowed(text)), false) => visitor.visit_borrowed_str(text),
-            (Some(Cow::Owned(text)), false) => visitor.visit_string(text),
         })
     }
 }
@@ -446,11 +506,12 @@ impl<'de, V: Visitor<'de>> Wrap<'_, V> {
 struct Hint<'h, D> {
     inner: D,
     hint: &'h Cell<Option<Expect>>,
+    chain: &'h Chain<'h>,
 }
 
 impl<'h, D> Hint<'h, D> {
-    fn new(inner: D, hint: &'h Cell<Option<Expect>>) -> Self {
-        Self { inner, hint }
+    fn new(inner: D, hint: &'h Cell<Option<Expect>>, chain: &'h Chain<'h>) -> Self {
+        Self { inner, hint, chain }
     }
 }
 
@@ -463,8 +524,21 @@ macro_rules! forward_hint {
     )*};
 }
 
-impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Hint<'_, D> {
+impl<'de, D: de::Deserializer<'de, Error = Fault>> de::Deserializer<'de> for Hint<'_, D> {
     type Error = D::Error;
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value, Fault> {
+        self.hint.set(Some(Expect::Value));
+        if name == decode::LEAF || name == decode::SHAPE {
+            let (chain, hint) = (self.chain, self.hint);
+            return visitor.visit_newtype_struct(Catch::new(self, move |error: &Fault| {
+                if let Fault::De(error) = error {
+                    decode::catch(error.clone().locate(chain, hint.get()));
+                }
+            }));
+        }
+        self.inner.deserialize_newtype_struct(name, visitor)
+    }
 
     forward_hint! {
         deserialize_any() => Value;
@@ -489,7 +563,6 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Hint<'_, D> {
         deserialize_option() => Value;
         deserialize_unit() => Value;
         deserialize_unit_struct(name: &'static str) => Value;
-        deserialize_newtype_struct(name: &'static str) => Value;
         deserialize_seq() => List;
         deserialize_tuple(length: usize) => List;
         deserialize_tuple_struct(name: &'static str, length: usize) => List;

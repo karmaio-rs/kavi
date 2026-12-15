@@ -24,6 +24,7 @@ cookies = ["dep:biscotti"]
 crypt = ["dep:aes-gcm", "dep:getrandom"]
 session = ["cookies", "crypt", "dep:subtle"]
 typed-headers = ["dep:headers"]
+uuid = ["dep:uuid"]
 server = ["karmaio/net"]
 
 [dependencies]
@@ -33,7 +34,9 @@ karmaio = { version = "0.2.1", features = ["macros", "bytes", "fs", "signal", "s
 regex = { version = "1" }
 regex-syntax = { version = "0.8" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1" }
+serde_json = { version = "1", features = ["raw_value"] }
+jiff = { version = "0.2", features = ["serde"] }
+uuid = { version = "1", features = ["serde"], optional = true }
 memchr = { version = "2" }
 smallvec = { version = "1.15", features = ["union", "const_generics", "const_new"] }
 tracing = { version = "0.1" }

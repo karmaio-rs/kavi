@@ -224,16 +224,61 @@ pub fn derive_http_status(input: TokenStream) -> TokenStream {
 /// Implements `Deserialize` and `kavi::http::input::Input` for a struct with named fields.
 ///
 /// `Input` marks a struct as something a request can be read into with
-/// `request.parse()`, `request.json()`, or `request.query()`. The derive
-/// writes the `Deserialize` implementation too, so don't derive both. Every
-/// `#[serde(..)]` attribute serde's derive accepts works the same here, except
-/// the container options `from`, `try_from`, and `remote`, which read another
-/// type: derive `Deserialize` directly for those. Input structs take no
-/// lifetimes or type parameters, because input is owned and has one shape.
-/// `#[input(crate = "framework_alias")]` supports a renamed Kavi crate.
-#[proc_macro_derive(Input, attributes(serde, input))]
+/// `request.parse()`, `request.json()`, or `request.query()`. Reading collects
+/// every problem at once: each field that doesn't fit its type and each rule
+/// it fails. The derive writes the `Deserialize` implementation too, so don't
+/// derive both. Input structs take no lifetimes or type parameters, because
+/// input is owned and has one shape.
+///
+/// Every field's type implements `Decode`: the scalars, `String`, the jiff
+/// date and time types, `UploadedFile`, `uuid::Uuid` with Kavi's `uuid`
+/// feature, `Option`, `Sometimes`, `Vec`, sets,
+/// maps with text keys, other `Input` structs, and types deriving
+/// `InputField`. Mark a field `#[input(leaf)]` to decode any other
+/// `Deserialize` type whole.
+///
+/// The `#[serde(..)]` options that name and default fields work as they do
+/// for serde: `rename`, `rename_all`, `alias`, `default`, `skip`,
+/// `deserialize_with`, `with`, and `deny_unknown_fields`. `flatten` and the
+/// container options `from`, `try_from`, and `remote` are refused.
+///
+/// `#[validate(..)]` on a field lists its rules, such as
+/// `#[validate(min_length(3), max_length(40))]`, and its messages:
+/// `label = ".."` names the field, `invalid = ".."` replaces the message for a
+/// value of the wrong type, `.message("..")` after a rule replaces its
+/// message, and `bail` stops at the field's first failure. Any expression
+/// implementing `kavi::validation::Rule` is a rule too.
+///
+/// `#[transform(..)]` on a field lists changes made to its value after it
+/// decodes and before any rule runs, applied left to right:
+/// `#[transform(trim, lowercase)]`. The built-ins are `lowercase`,
+/// `uppercase`, `trim`, and `squish`, and any expression implementing
+/// `kavi::validation::transforms::Transform` is a transform too, such as a
+/// function taking `&mut String`. A field with `confirmed` and transforms
+/// needs the same transforms on its `_confirmation` field.
+///
+/// On the struct, `#[input(check = Self::check)]` names an async hook run once
+/// every field is valid, `#[input(form = "login")]` names the form its errors
+/// are flashed under, `#[input(lenient)]` drops fields that fail and uses
+/// their defaults, and `#[input(crate = "framework_alias")]` supports a
+/// renamed Kavi crate.
+#[proc_macro_derive(Input, attributes(serde, input, validate, transform))]
 pub fn derive_input(input: TokenStream) -> TokenStream {
     input::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Lets an enum or a one-field struct be a field of an `Input` struct.
+///
+/// The type decodes whole through its own `Deserialize`, so derive that too.
+/// An enum's value is checked by rules such as `one_of`, and a one-field
+/// struct is checked by the rules of the type it wraps. A transform changes
+/// the type as a whole, so it's a function taking `&mut` the type.
+/// `#[input(crate = "framework_alias")]` supports a renamed Kavi crate.
+#[proc_macro_derive(InputField, attributes(input))]
+pub fn derive_input_field(input: TokenStream) -> TokenStream {
+    input::expand_field(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

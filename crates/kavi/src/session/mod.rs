@@ -29,6 +29,7 @@
 
 mod config;
 pub(crate) mod drivers;
+mod errors;
 pub(crate) mod flash;
 mod forgery;
 mod middleware;
@@ -42,6 +43,8 @@ use serde_json::{Map, Value};
 
 pub use config::{Lottery, SessionConfig, SessionDriver};
 pub use drivers::{SessionDrivers, UnknownDriver};
+pub use errors::Errors;
+pub(crate) use errors::FlashedErrors;
 pub use forgery::{RequestForgeryOptions, TokenMismatch, csrf_token, prevent_request_forgery};
 pub use middleware::{CookieTooLarge, start_session};
 pub use store::{Identity, MemoryStore, SessionStore};
@@ -319,6 +322,25 @@ impl Session {
             path::get(input, path)?.clone()
         };
         T::deserialize(value).ok()
+    }
+
+    /// Returns the field errors flashed by the last failed form submission.
+    ///
+    /// Reading a form that fails validation redirects back to it, flashing
+    /// the errors. The page shows them next to their fields:
+    ///
+    /// ```rust,ignore
+    /// let errors = session.errors();
+    /// if let Some(message) = errors.first("email") {
+    ///     // Show the message under the email field.
+    /// }
+    /// ```
+    ///
+    /// The errors are those of forms without a name. Read a named form's,
+    /// from `#[input(form = "login")]`, with `errors().form("login")`.
+    pub fn errors(&self) -> Errors {
+        let flashed = self.get::<FlashedErrors>(crate::validation::ERRORS);
+        Errors::new(flashed, None)
     }
 
     /// Returns the session of the current request, or `None` without one or

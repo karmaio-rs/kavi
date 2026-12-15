@@ -68,6 +68,7 @@ pub mod session;
 pub mod support;
 pub mod task;
 pub mod url;
+pub mod validation;
 
 pub use config::paths;
 pub use config::section as config;
@@ -82,5 +83,6 @@ pub use services::{Provider, service};
 /// Items generated code refers to. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use regex;
     pub use serde;
 }

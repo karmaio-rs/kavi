@@ -70,16 +70,19 @@ pub trait ErrorHandler {
 
     /// Renders a failure into the response sent through the remaining middleware.
     ///
-    /// The default renders [`Error::into_response`]'s JSON body.
+    /// The default redirects a browser back to a form that failed
+    /// validation, through [`crate::validation::respond`], and renders
+    /// [`Error::into_response`]'s JSON body otherwise. A handler replacing it
+    /// calls `respond` to keep the redirect.
     fn render(&self, error: Error, request: &Request) -> Response {
-        let _ = request;
-        error.into_response()
+        crate::validation::respond(&error, request).unwrap_or_else(|| error.into_response())
     }
 }
 
 /// The standard error handler.
 ///
-/// It reports nothing and renders the standard JSON body.
+/// It reports nothing, redirects a browser back to a form that failed
+/// validation, and renders the standard JSON body otherwise.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultErrorHandler;
 

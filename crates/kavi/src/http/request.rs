@@ -400,7 +400,8 @@ pub trait RequestExt {
     ///
     /// # Errors
     /// Returns a `500` with a [`NoSession`](crate::session::NoSession) source
-    /// when `start_session` didn't run for this request.
+    /// when `start_session` didn't run for this request, or already saved its
+    /// session, as for middleware registered outside `start_session`.
     #[cfg(feature = "session")]
     fn session(&self) -> Result<crate::session::Session, Error>;
 

@@ -20,7 +20,8 @@ pub(crate) struct FlashInput;
 ///
 /// # Errors
 /// Returns a `500` with a [`NoSession`] source when the response flashes
-/// something and the request has no session.
+/// something and the request has no session, or its session was already
+/// saved, as when middleware outside `start_session` returns the response.
 pub(crate) fn complete(response: &mut Response) -> Result<(), Error> {
     let flash = response.extensions_mut().remove::<Flash>();
     let input = response.extensions_mut().remove::<FlashInput>().is_some();

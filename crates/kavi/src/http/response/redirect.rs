@@ -253,21 +253,31 @@ impl Back {
 fn previous_page(request: &Request) -> Option<String> {
     let referer: Uri = request.headers().get(REFERER)?.to_str().ok()?.parse().ok()?;
     let path = referer.path_and_query().map_or("/", |path| path.as_str());
-    match referer.authority() {
+    let same_origin = match referer.authority() {
         Some(authority) => {
             let origin = request.origin()?;
-            (referer.scheme() == origin.scheme() && Some(authority) == origin.authority()).then(|| path.to_owned())
+            referer.scheme() == origin.scheme() && Some(authority) == origin.authority()
         }
-        // A path-only referer is relative to this origin, unless it is protocol-relative.
-        None => (path.starts_with('/') && !path.starts_with("//")).then(|| path.to_owned()),
-    }
+        None => true,
+    };
+    (same_origin && is_local_path(path)).then(|| path.to_owned())
+}
+
+/// Returns whether `path` stays on this origin as a `Location`.
+///
+/// Browsers read a location starting with `//`, or `/\`, as another host,
+/// even when it came from a URL on this origin, such as
+/// `https://example.com//evil.test/`.
+fn is_local_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.starts_with("/\\")
 }
 
 /// The path and query of the session's previous URL, which the session recorded on this origin.
 #[cfg(feature = "session")]
 fn session_previous_page() -> Option<String> {
     let previous: Uri = crate::session::Session::current()?.previous_url()?.parse().ok()?;
-    previous.path_and_query().map(|path| path.as_str().to_owned())
+    let path = previous.path_and_query()?.as_str();
+    is_local_path(path).then(|| path.to_owned())
 }
 
 #[cfg(not(feature = "session"))]

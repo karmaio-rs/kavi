@@ -90,6 +90,8 @@ struct State {
     /// The ID the session started with, once it has a new one. That ID's
     /// stored data is destroyed when the session is saved.
     replaced: Option<String>,
+    /// Whether `start_session` saved the session, after which changes are lost.
+    saved: bool,
 }
 
 impl Session {
@@ -100,6 +102,7 @@ impl Session {
             values,
             origin,
             replaced: None,
+            saved: false,
         };
         if path::get(&state.values, TOKEN).is_none_or(Value::is_null) {
             let token = crate::crypt::random_alphanumeric(ID_LENGTH)?;
@@ -113,6 +116,7 @@ impl Session {
     /// Ages the flash data and returns what to store once the request is handled.
     pub(crate) fn save(&self) -> Saved {
         let mut state = self.state.borrow_mut();
+        state.saved = true;
         for key in state.flash_keys(FLASH_OLD) {
             path::forget(&mut state.values, &key);
         }
@@ -317,9 +321,11 @@ impl Session {
         T::deserialize(value).ok()
     }
 
-    /// Returns the session of the current request, or `None` without one.
+    /// Returns the session of the current request, or `None` without one or
+    /// once it is saved, because changes made then would be lost.
     pub(crate) fn current() -> Option<Self> {
-        context::installed()?.get::<Self>().map(|session| Self::clone(&session))
+        let session = context::installed()?.get::<Self>()?;
+        (!session.state.borrow().saved).then(|| Self::clone(&session))
     }
 }
 
@@ -370,9 +376,14 @@ fn push_unique(keys: &mut Vec<String>, key: &str) {
     }
 }
 
-/// The request has no session, because `start_session` didn't run for it.
+/// The request has no session, because `start_session` didn't run for it,
+/// or its session was already saved, because the code reading it runs
+/// outside `start_session`.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
-#[error("the request has no session; register `start_session` for its route")]
+#[error(
+    "the request has no session, or it was already saved; register `start_session` for the route, inside any \
+     middleware that reads the session or flashes to it"
+)]
 pub struct NoSession;
 
 /// Returns the session of the current request.

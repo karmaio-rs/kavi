@@ -85,8 +85,10 @@ impl RequestForgeryOptions {
 /// the same origin, with `Sec-Fetch-Site: same-origin`. Otherwise it must
 /// carry the session's CSRF token, in an `X-CSRF-TOKEN` header, an
 /// `X-XSRF-TOKEN` header, or a top-level `_token` field of a form or JSON
-/// body. Headers are checked first, so a request carrying the token in a
-/// header never has its body loaded here.
+/// body. Any one of them matching is enough. Headers are checked first, so a
+/// request whose header carries the token never has its body loaded here.
+/// Otherwise a form or JSON body is loaded whole, so a multipart upload
+/// checked by its `_token` field can't be streamed afterward.
 ///
 /// Every response sets the `XSRF-TOKEN` cookie, which JavaScript reads and
 /// sends back in `X-XSRF-TOKEN`. It holds the session's token as it is,
@@ -110,10 +112,7 @@ pub async fn prevent_request_forgery(
     let allowed = is_reading
         || is_excepted
         || has_valid_origin(request, options)
-        || (!options.origin_only && {
-            let token = token(request).await?;
-            token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(session.token().as_bytes())))
-        });
+        || (!options.origin_only && carries_token(request, &session.token()).await?);
     if !allowed {
         return Err(TokenMismatch.into_error());
     }
@@ -134,18 +133,23 @@ fn has_valid_origin(request: &Request, options: &RequestForgeryOptions) -> bool 
     }
 }
 
-/// Returns the token the request carries: in a header, or else in its form or JSON body.
-async fn token(request: &mut Request) -> Result<Option<String>, Error> {
-    for name in ["x-csrf-token", "x-xsrf-token"] {
-        if let Some(token) = request.header(name).filter(|token| !token.is_empty()) {
-            return Ok(Some(token.to_owned()));
-        }
+/// Returns whether any token the request carries matches `expected`.
+///
+/// The headers are compared first. The body is loaded only when no header
+/// matches, so a stale header can't hide a valid `_token` field.
+async fn carries_token(request: &mut Request, expected: &str) -> Result<bool, Error> {
+    let matches = |token: &str| !token.is_empty() && bool::from(token.as_bytes().ct_eq(expected.as_bytes()));
+    if ["x-csrf-token", "x-xsrf-token"]
+        .into_iter()
+        .any(|name| request.header(name).is_some_and(matches))
+    {
+        return Ok(true);
     }
     if BodyFormat::of(request.headers()) == BodyFormat::Other {
-        return Ok(None);
+        return Ok(false);
     }
     let body = crate::http::input::load(request).await?;
-    Ok(body.token_field().filter(|token| !token.is_empty()))
+    Ok(body.token_field().is_some_and(|token| matches(&token)))
 }
 
 /// Returns the session's CSRF token, for a form's `_token` field or a

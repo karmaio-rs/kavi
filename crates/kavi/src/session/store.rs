@@ -105,6 +105,8 @@ pub trait SessionStore: 'static {
     /// gives it, except the session `except`.
     ///
     /// The default does nothing, for stores that can't find sessions by user.
+    /// Kavi has no authentication yet, so nothing calls it: it is here so a
+    /// store written now can support signing out other devices later.
     ///
     /// # Errors
     /// Fails when the store can't be written.
@@ -187,6 +189,8 @@ impl Identity {
     }
 
     /// Returns the ID of the user signed in with the session, or `None` for a guest.
+    ///
+    /// Kavi has no authentication yet, so this is always `None` for now.
     #[inline]
     pub fn user_id(&self) -> Option<&Value> {
         self.user_id.as_ref()

@@ -15,9 +15,6 @@ use crate::http::{
     response::forbids_content_type,
 };
 
-#[cfg(feature = "cookies")]
-use crate::http::cookies::CookieError;
-
 #[cfg(feature = "typed-headers")]
 use crate::http::extract::TypedHeaderError;
 
@@ -593,13 +590,6 @@ pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<Statu
     #[cfg(feature = "typed-headers")]
     if error.is::<TypedHeaderError>() {
         return Some(StatusCode::BAD_REQUEST);
-    }
-    #[cfg(feature = "cookies")]
-    if let Some(error) = error.downcast_ref::<CookieError>() {
-        return Some(match error {
-            CookieError::Disabled => StatusCode::INTERNAL_SERVER_ERROR,
-            CookieError::Header(_) | CookieError::Parse(_) => StatusCode::BAD_REQUEST,
-        });
     }
     #[cfg(feature = "session")]
     if error.is::<crate::session::TokenMismatch>() {

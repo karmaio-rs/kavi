@@ -20,9 +20,6 @@ use super::{
     metadata::RequestMetadata,
 };
 
-#[cfg(feature = "cookies")]
-use super::cookies::{CookieError, CookieJar, Processor};
-
 /// Transport-level connection metadata.
 ///
 /// Whoever accepts a connection supplies it once per connection, usually
@@ -380,31 +377,16 @@ pub trait RequestExt {
     /// ```
     fn transform_input(&mut self, transform: impl Fn(&str, String) -> Option<String> + 'static);
 
-    /// Returns a cookie jar for this request.
+    /// Returns the value of a request cookie, or `None` when the browser
+    /// didn't send it.
     ///
-    /// Pass the application's [`Processor`], injected as `&Processor`. The jar
-    /// copies the `Cookie` header, parses incoming cookies when read, and
-    /// queues response cookies for [`cookies`](crate::http::middleware::cookies)
-    /// to emit. [`Self::extract_head_with`] supplies the same jar when given the
-    /// processor as its options. Body extraction can run while the jar is open.
-    /// Available with the `cookies` feature.
-    ///
-    /// # Errors
-    /// Returns [`CookieError::Disabled`] when cookie middleware did not mark
-    /// this request. Header and parse failures are returned by the jar's reads.
+    /// Behind [`encrypt_cookies`](crate::http::middleware::encrypt_cookies),
+    /// the value is decrypted, and a value that fails to decrypt, such as one
+    /// a visitor changed, is `None`. Cookies the response sends aren't
+    /// visible here. When the browser sends a name more than once, the first
+    /// value counts. Available with the `cookies` feature.
     #[cfg(feature = "cookies")]
-    fn cookies<'processor>(&self, processor: &'processor Processor) -> Result<CookieJar<'processor>, CookieError>;
-
-    /// Returns the value of a request cookie as the browser sent it, decoded,
-    /// verified, or decrypted by the application's cookie [`Processor`].
-    ///
-    /// The processor is resolved from the application's services; without
-    /// one, the default configuration decodes the value. A cookie that fails
-    /// to decode, verify, or decrypt is `None`, as is a malformed `Cookie`
-    /// header. Use [`Self::cookies`] for the whole jar and its errors.
-    /// Available with the `cookies` feature.
-    #[cfg(feature = "cookies")]
-    async fn cookie(&self, name: &str) -> Option<String>;
+    fn cookie(&self, name: &str) -> Option<String>;
 
     /// Returns the request's session.
     ///
@@ -701,16 +683,8 @@ impl RequestExt for Request {
 
     #[cfg(feature = "cookies")]
     #[inline]
-    fn cookies<'processor>(&self, processor: &'processor Processor) -> Result<CookieJar<'processor>, CookieError> {
-        CookieJar::open(self, processor)
-    }
-
-    #[cfg(feature = "cookies")]
-    async fn cookie(&self, name: &str) -> Option<String> {
-        match crate::service::<Processor>().await {
-            Ok(processor) => super::cookies::read(self, &processor, name),
-            Err(_) => super::cookies::read(self, &Processor::from(super::cookies::ProcessorConfig::default()), name),
-        }
+    fn cookie(&self, name: &str) -> Option<String> {
+        super::cookies::read(self, name)
     }
 
     #[cfg(feature = "session")]

@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http::{
     HeaderValue, Method,
-    header::{COOKIE, SET_COOKIE, USER_AGENT},
+    header::{SET_COOKIE, USER_AGENT},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -20,7 +20,10 @@ use crate::{
     context,
     crypt::Encrypter,
     dispatch::Next,
-    http::{Request, RequestExt, Response},
+    http::{
+        Request, RequestExt, Response,
+        cookies::{self, Cookie, Defaults},
+    },
 };
 
 /// The longest cookie browsers keep, counting its name and value together.
@@ -58,15 +61,13 @@ pub async fn start_session(
     request: &mut Request,
     next: Next<'_>,
 ) -> Result<Response, Error> {
-    let incoming = read_cookie(request, &config.cookie);
+    let incoming = cookies::raw(request, &config.cookie);
     let session = backend.start(incoming, config).await?;
     let context = context::current()?;
     context.insert(session.clone());
 
-    let remember = *request.method() == Method::GET
-        && context.route().is_some()
-        && !request.ajax()
-        && !request.prefetch();
+    let remember =
+        *request.method() == Method::GET && context.route().is_some() && !request.ajax() && !request.prefetch();
     let current_url = remember.then(|| request.full_url()).flatten();
     let identity = identity(request);
 
@@ -96,10 +97,7 @@ impl SessionBackend {
         match &self.kind {
             BackendKind::Store(store) => {
                 let stored = match incoming.filter(|id| is_valid_id(id)) {
-                    Some(id) => store
-                        .read(&id, config.lifetime)
-                        .await?
-                        .map(|payload| (id, payload)),
+                    Some(id) => store.read(&id, config.lifetime).await?.map(|payload| (id, payload)),
                     None => None,
                 };
                 Ok(match stored {
@@ -190,35 +188,11 @@ pub(crate) fn session_cookie(
     value: &str,
     http_only: bool,
 ) -> Result<HeaderValue, Error> {
-    let mut cookie = format!("{name}={value}; Path={}", config.path);
+    let mut cookie = Cookie::new(name, value).http_only(http_only);
     if !config.expire_on_close {
-        cookie.push_str(&format!("; Max-Age={}", config.lifetime.as_secs()));
+        cookie = cookie.max_age(config.lifetime);
     }
-    if let Some(domain) = &config.domain {
-        cookie.push_str(&format!("; Domain={domain}"));
-    }
-    if config.is_secure(app) {
-        cookie.push_str("; Secure");
-    }
-    if http_only {
-        cookie.push_str("; HttpOnly");
-    }
-    cookie.push_str("; SameSite=");
-    cookie.push_str(&config.same_site.to_string());
-    HeaderValue::from_str(&cookie).map_err(Error::internal)
-}
-
-/// Returns the value of the request cookie `name`, as the browser sent it.
-pub(crate) fn read_cookie(request: &Request, name: &str) -> Option<String> {
-    request
-        .headers()
-        .get_all(COOKIE)
-        .into_iter()
-        .filter_map(|header| header.to_str().ok())
-        .flat_map(|header| header.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value.trim_matches('"').to_owned())
+    Defaults::from_session(config, app).header(cookie)
 }
 
 fn identity(request: &Request) -> Identity {

@@ -14,13 +14,13 @@
 //! transmission and connection admission.
 
 mod cache;
+#[cfg(feature = "cookies")]
+mod cookie_encryption;
 mod cross_origin;
 mod hosts;
 mod input;
 mod limits;
 mod proxy;
-#[cfg(feature = "cookies")]
-mod queued_cookies;
 mod recommended;
 mod request_ids;
 mod rewrite;
@@ -31,6 +31,8 @@ mod web;
 
 pub use crate::http::body::BodyLimitExceeded;
 pub use cache::{CacheOptions, cache_headers};
+#[cfg(feature = "cookies")]
+pub use cookie_encryption::{CookieOptions, encrypt_cookies};
 pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
 pub use hosts::{HostsOptions, trusted_hosts};
 #[cfg(feature = "session")]
@@ -38,8 +40,6 @@ pub(crate) use input::PASSWORDS;
 pub use input::{EmptyStringOptions, TrimOptions, empty_strings_to_null, trim_strings};
 pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
 pub use proxy::{ProxyOptions, trusted_proxies};
-#[cfg(feature = "cookies")]
-pub use queued_cookies::cookies;
 pub use recommended::{DefaultsOptions, defaults};
 pub use request_ids::{RequestIdOptions, request_id};
 pub use rewrite::{METHOD_OVERRIDE, method_override, normalize_path};

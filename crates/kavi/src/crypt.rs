@@ -240,6 +240,7 @@ pub(crate) fn fill(bytes: &mut [u8]) -> Result<(), RandomError> {
 ///
 /// # Errors
 /// Returns [`RandomError`] when the operating system can't provide random bytes.
+#[cfg(feature = "session")]
 pub(crate) fn random_alphanumeric(length: usize) -> Result<String, RandomError> {
     const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     // 248 is the largest multiple of 62 a byte holds, so accepted bytes are uniform.

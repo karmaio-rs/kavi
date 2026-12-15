@@ -221,10 +221,19 @@ impl Application {
         };
         let next = Next::new(&self.middleware, &self.chain, terminal, errors);
         // A response still waiting for the request, such as a file returned
-        // outside a controller or middleware, is completed here.
+        // outside a controller or middleware, is completed here, and the
+        // cookies still queued on it are sent.
         let run = async {
             let response = next.run(request).await;
-            match complete(Ok(response), request).await {
+            let response = complete(Ok(response), request).await;
+            #[cfg(feature = "cookies")]
+            let response = match response {
+                Ok(mut response) => crate::http::cookies::send_remaining(&mut response)
+                    .await
+                    .map(|()| response),
+                Err(error) => Err(error),
+            };
+            match response {
                 Ok(response) => response,
                 Err(error) => errors.respond(error, request),
             }

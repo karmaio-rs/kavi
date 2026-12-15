@@ -5,7 +5,7 @@ use std::error::Error as StdError;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 #[cfg(feature = "cookies")]
-use crate::http::cookies::{RemovalCookie, ResponseCookie};
+use crate::http::cookies::{Cookie, Removal};
 use crate::{
     Error,
     http::{Response, response::IntoResponse},
@@ -64,20 +64,23 @@ pub trait ResponseExt: IntoResponse + Sized {
         WithParts::new(self).with_headers(headers)
     }
 
-    /// Queues a cookie for [`cookies`](crate::http::middleware::cookies) to emit.
+    /// Sends a cookie with the response: a `(name, value)` pair or a
+    /// [`Cookie`] with attributes.
     ///
-    /// Available with the `cookies` feature.
+    /// It replaces a cookie the response already sends with the same name,
+    /// path, and domain. Available with the `cookies` feature.
     #[cfg(feature = "cookies")]
-    fn with_cookie(self, cookie: impl Into<ResponseCookie<'static>>) -> WithParts<Self> {
+    fn with_cookie(self, cookie: impl Into<Cookie>) -> WithParts<Self> {
         WithParts::new(self).with_cookie(cookie)
     }
 
-    /// Queues the removal of a cookie for
-    /// [`cookies`](crate::http::middleware::cookies) to emit.
+    /// Removes a browser cookie by sending an expired one.
     ///
-    /// Available with the `cookies` feature.
+    /// A name uses the default path and domain. To match a cookie set with
+    /// another path or domain, pass a [`Cookie`] with them. Available with the
+    /// `cookies` feature.
     #[cfg(feature = "cookies")]
-    fn without_cookie(self, cookie: impl Into<RemovalCookie<'static>>) -> WithParts<Self> {
+    fn without_cookie(self, cookie: impl Into<Removal>) -> WithParts<Self> {
         WithParts::new(self).without_cookie(cookie)
     }
 
@@ -109,7 +112,7 @@ pub struct WithParts<T> {
     status: Option<StatusCode>,
     headers: HeaderMap,
     #[cfg(feature = "cookies")]
-    cookies: Vec<ResponseCookie<'static>>,
+    cookies: Vec<Cookie>,
     #[cfg(feature = "session")]
     flash: Vec<(String, serde_json::Value)>,
     failure: Option<Error>,
@@ -180,18 +183,17 @@ impl<T> WithParts<T> {
             .fold(self, |parts, (name, value)| parts.with_header(name, value))
     }
 
-    /// Queues a cookie for [`cookies`](crate::http::middleware::cookies) to emit.
+    /// Sends a cookie with the response, as [`ResponseExt::with_cookie`] does.
     #[cfg(feature = "cookies")]
-    pub fn with_cookie(mut self, cookie: impl Into<ResponseCookie<'static>>) -> Self {
+    pub fn with_cookie(mut self, cookie: impl Into<Cookie>) -> Self {
         self.cookies.push(cookie.into());
         self
     }
 
-    /// Queues the removal of a cookie for
-    /// [`cookies`](crate::http::middleware::cookies) to emit.
+    /// Removes a browser cookie, as [`ResponseExt::without_cookie`] does.
     #[cfg(feature = "cookies")]
-    pub fn without_cookie(self, cookie: impl Into<RemovalCookie<'static>>) -> Self {
-        self.with_cookie(ResponseCookie::from(cookie.into()))
+    pub fn without_cookie(self, cookie: impl Into<Removal>) -> Self {
+        self.with_cookie(Cookie::from(cookie.into()))
     }
 
     /// Flashes a value to the session for the next request.
@@ -208,7 +210,7 @@ impl<T> WithParts<T> {
     fn apply(
         status: Option<StatusCode>,
         headers: HeaderMap,
-        #[cfg(feature = "cookies")] cookies: Vec<ResponseCookie<'static>>,
+        #[cfg(feature = "cookies")] cookies: Vec<Cookie>,
         mut response: Response,
     ) -> Response {
         if let Some(status) = status {
@@ -226,7 +228,7 @@ impl<T> WithParts<T> {
         }
         #[cfg(feature = "cookies")]
         for cookie in cookies {
-            crate::http::cookies::queue_cookie(&mut response, cookie);
+            crate::http::cookies::queue(&mut response, cookie);
         }
         response
     }

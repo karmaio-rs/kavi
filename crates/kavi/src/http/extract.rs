@@ -326,7 +326,6 @@ impl std::error::Error for TypedHeaderError {
 /// while borrowing the request immutably and preserving the body.
 ///
 /// Built-in implementations include [`Query`], [`Params`], and [`RawHeaders`].
-/// With the `cookies` feature, cookie jars are also available as head extractors.
 /// See [`FromRequestBody`] for extractors that read the body.
 ///
 /// `O` is the explicitly supplied options, defaulting to `()`. Options carry

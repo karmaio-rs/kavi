@@ -6,9 +6,8 @@
 //! that the query string and the body are read into, and their errors.
 //! [`extract`] contains extractor traits, values, and their typed errors;
 //! [`response`] contains response types implementing [`IntoResponse`]. Streaming messages
-//! use [`Body`]. With the `cookies` feature, request cookies are read and
-//! response cookies are queued; register `middleware::cookies` so a
-//! registered cookie processor emits that queue.
+//! use [`Body`]. With the `cookies` feature, [`cookies`] reads request
+//! cookies and sends response cookies.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
 //! With the `typed-headers` feature, `extract::TypedHeader` decodes headers
 //! using types from `typed_headers`.

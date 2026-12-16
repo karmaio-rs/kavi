@@ -181,7 +181,9 @@ pub(crate) enum Pending {
 ///
 /// Headers and extensions added to the placeholder, such as by
 /// [`ResponseExt`], carry over to the completed response, replacing values of
-/// the same names. Other responses pass through unchanged.
+/// the same names. So does the placeholder's status, unless the completed
+/// response computed its own, as a [`File`] does. Other responses pass through
+/// unchanged.
 ///
 /// # Errors
 /// Returns the failure of the outcome, or of completing it, such as a missing file.
@@ -205,9 +207,15 @@ pub(crate) async fn complete(
     Ok(merge(response, completed))
 }
 
-/// Carries a placeholder's headers and extensions over to its completed response.
+/// Carries a placeholder's status, headers, and extensions over to its completed response.
+///
+/// The status carries over only when the completed response didn't fix its
+/// own, so `Redirect::back().with_status(303)` keeps the `303`.
 fn merge(placeholder: Response, mut completed: Response) -> Response {
     let (parts, _) = placeholder.into_parts();
+    if completed.extensions().get::<StatusFixed>().is_none() {
+        *completed.status_mut() = parts.status;
+    }
     let headers = completed.headers_mut();
     for name in parts.headers.keys() {
         headers.remove(name);

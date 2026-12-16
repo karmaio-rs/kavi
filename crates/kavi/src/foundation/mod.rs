@@ -13,7 +13,7 @@ mod stack;
 
 pub use application::Application;
 pub(crate) use application::{AppParts, catch_panic};
-pub(crate) use background::Background;
+pub(crate) use background::{Background, stopping};
 pub use blueprint::Blueprint;
 pub use configure::Configuration;
 pub use error::{Error, ErrorContext, OrAbort};

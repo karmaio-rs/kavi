@@ -304,8 +304,9 @@ impl File {
     /// Deletes the file once its response has been sent or dropped, for a
     /// file generated only for this response.
     ///
-    /// Applies to files built from a path. The removal is best effort and
-    /// ignores failures.
+    /// Applies to files built from a path, and only to responses that send
+    /// the file: a `HEAD` request, a `304 Not Modified`, and an error keep it.
+    /// The removal is best effort and ignores failures.
     pub fn delete_after_send(mut self) -> Self {
         self.delete_after_send = true;
         self
@@ -318,7 +319,7 @@ impl File {
                 let path = resolve(path);
                 let file = karmaio::fs::File::open(&path).await.map_err(map_io_error)?;
                 let metadata = file.metadata().await.map_err(map_io_error)?;
-                let delete = self.delete_after_send.then(|| DeleteOnDrop(path.clone()));
+                let delete = self.delete_after_send.then(|| path.clone());
                 (file, metadata, content_type_for_path(&path), delete)
             }
             Source::Handle(ref mut handle, ref name) => {
@@ -338,8 +339,13 @@ impl File {
             )));
         }
         let mut response = self.respond(file, &metadata, guessed, &RequestSnapshot::from_request(request));
-        if let Some(delete) = delete {
-            response.body_mut().retain(Box::new(delete));
+        // Only a sent body uses up the file: a `HEAD`, a `304`, or a failed
+        // precondition leaves it for the request that downloads it.
+        if let Some(path) = delete
+            && request.method() != Method::HEAD
+            && response.status().is_success()
+        {
+            response.body_mut().retain(Box::new(DeleteOnDrop(path)));
         }
         Ok(response)
     }

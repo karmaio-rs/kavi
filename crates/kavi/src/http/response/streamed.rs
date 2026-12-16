@@ -1,6 +1,6 @@
 //! Streamed responses: chunks, JSON arrays, and generated downloads.
 
-use std::{convert::Infallible, error::Error as StdError, fmt};
+use std::{convert::Infallible, fmt};
 
 use bytes::Bytes;
 use http::{
@@ -57,8 +57,8 @@ impl Streamed {
     /// request's context. When the client disconnects, it stops at its current
     /// await, and a later [`Sender::send`] fails with
     /// [`super::ClientGone`], which `?` turns into a quiet stop. Any other
-    /// error is reported and ends the response abruptly, so the client can
-    /// tell it was cut short.
+    /// error, or a panic, is reported and ends the response abruptly, so the
+    /// client can tell it was cut short.
     pub fn channel<F, E>(produce: F) -> Self
     where
         F: AsyncFnOnce(Sender<Bytes>) -> Result<(), E> + 'static,
@@ -82,11 +82,15 @@ impl Streamed {
 }
 
 impl IntoResponse for Streamed {
+    /// Responds with the chunks as they're produced, telling proxies such as
+    /// nginx not to buffer them with `X-Accel-Buffering: no`.
     fn into_response(self) -> Response {
         let mut response = Response::new(self.body);
+        let headers = response.headers_mut();
         if let Some(value) = mime_header(&self.content_type) {
-            response.headers_mut().insert(CONTENT_TYPE, value);
+            headers.insert(CONTENT_TYPE, value);
         }
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
         response
     }
 }
@@ -186,10 +190,24 @@ struct JsonArray<S> {
     state: State,
 }
 
-/// A failure that ended a JSON stream after it was reported.
+/// A failure that ended a streamed response after it was reported.
 #[derive(Debug, thiserror::Error)]
-#[error("the JSON stream ended early")]
-struct Interrupted;
+#[error("the streamed response ended early")]
+pub(super) struct Interrupted;
+
+/// Reports each failure of a fallible stream, ending the response it feeds.
+pub(super) fn reported<S, T, E>(items: S) -> impl Stream<Item = Result<T, Interrupted>>
+where
+    S: Stream<Item = Result<T, E>>,
+    E: Into<Error>,
+{
+    items.map(|item| {
+        item.map_err(|error| {
+            crate::report(error);
+            Interrupted
+        })
+    })
+}
 
 impl<S, T, E> Stream for JsonArray<S>
 where
@@ -280,15 +298,19 @@ impl Download {
         Self::new(name, Body::from_stream(chunks.map(Ok::<D, Infallible>)))
     }
 
-    /// Offers the chunks of a fallible stream as a download; a failure ends
-    /// the response abruptly.
+    /// Offers the chunks of a fallible stream as a download, such as rows
+    /// read from a query cursor.
+    ///
+    /// A failure is reported and ends the response abruptly, so the browser
+    /// marks the download as failed rather than saving a file that looks
+    /// complete.
     pub fn try_stream<S, D, E>(name: impl Into<String>, chunks: S) -> Self
     where
         S: Stream<Item = Result<D, E>> + 'static,
         D: Into<Bytes> + 'static,
-        E: Into<Box<dyn StdError + 'static>> + 'static,
+        E: Into<Error> + 'static,
     {
-        Self::new(name, Body::from_stream(chunks))
+        Self::new(name, Body::from_stream(reported(chunks)))
     }
 
     /// Overrides the media type guessed from the name.

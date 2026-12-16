@@ -32,7 +32,10 @@ use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, header};
 use karmaio::stream::{Stream, StreamExt};
 
-use super::channel::{Channel, Sender};
+use super::{
+    channel::{Channel, Sender},
+    streamed::reported,
+};
 use crate::http::{
     Body, Response,
     body::{Error as BodyError, Frame, HttpBody, SizeHint, TrailerHint},
@@ -60,6 +63,10 @@ use crate::http::{
 /// it off with [`Self::without_keep_alive`]. A source error ends the response
 /// body; it can't replace the already-sent status or headers. Construction
 /// and response conversion don't poll the producer or register a timer.
+///
+/// The stream ends once the server starts shutting down, so it doesn't hold
+/// up a deploy. It ends without its final event, so browsers reconnect to the
+/// server that replaces this one.
 #[must_use]
 pub struct EventStream {
     make: Box<dyn FnOnce(Option<KeepAlive>, Option<Event>) -> Body>,
@@ -73,11 +80,22 @@ impl EventStream {
     where
         S: Stream<Item = Event> + 'static,
     {
-        Self::try_new(events.map(Ok::<Event, std::convert::Infallible>))
+        Self::from_events(events.map(Ok::<Event, std::convert::Infallible>))
     }
 
-    /// Sends each event of a fallible stream; an error ends the response.
+    /// Sends each event of a fallible stream.
+    ///
+    /// An error is reported and ends the stream without its final event.
     pub fn try_new<S, E>(events: S) -> Self
+    where
+        S: Stream<Item = Result<Event, E>> + 'static,
+        E: Into<crate::Error> + 'static,
+    {
+        Self::from_events(reported(events))
+    }
+
+    /// Sends each event of a stream whose failures were already reported.
+    fn from_events<S, E>(events: S) -> Self
     where
         S: Stream<Item = Result<Event, E>> + 'static,
         E: Into<Box<dyn StdError + 'static>>,
@@ -88,6 +106,7 @@ impl EventStream {
                     source: Source::Idle(events),
                     keep_alive: keep_alive.map(Heartbeat::new),
                     end,
+                    stopping: Box::pin(crate::foundation::stopping()),
                 })
             }),
             keep_alive: Some(KeepAlive::default()),
@@ -101,13 +120,14 @@ impl EventStream {
     /// request's context, and stops at its current await when the client
     /// disconnects; a later [`Sender::send`] fails with
     /// [`super::ClientGone`], which `?` turns into a quiet stop. Any other
-    /// error is reported and ends the stream.
+    /// error, or a panic, is reported and ends the stream without its final
+    /// event.
     pub fn channel<F, E>(produce: F) -> Self
     where
         F: AsyncFnOnce(Sender<Event>) -> Result<(), E> + 'static,
         E: Into<crate::Error> + 'static,
     {
-        Self::try_new(Channel::new(produce))
+        Self::from_events(Channel::new(produce))
     }
 
     /// Configures the comments sent while no event arrives.
@@ -410,6 +430,8 @@ struct SseBody<S> {
     keep_alive: Option<Heartbeat>,
     /// A final event sent once the source is exhausted.
     end: Option<Event>,
+    /// Completes once the worker starts stopping, which ends the stream.
+    stopping: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 impl<S, E> SseBody<S>
@@ -423,6 +445,12 @@ where
     }
 
     fn poll_frame(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Frame<Bytes>>, BodyError>> {
+        // A stopping worker ends the stream without its final event, so the
+        // browser reconnects to a server that is still running.
+        if !matches!(self.source, Source::Finished) && self.stopping.as_mut().poll(cx).is_ready() {
+            self.finish();
+            return Poll::Ready(Ok(None));
+        }
         if matches!(self.source, Source::Idle(_)) {
             let Source::Idle(mut stream) = std::mem::replace(&mut self.source, Source::Finished) else {
                 unreachable!();

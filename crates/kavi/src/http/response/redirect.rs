@@ -128,10 +128,15 @@ impl Redirect {
         self
     }
 
-    /// Sets the fragment, such as `reply` for `#reply`, replacing any in the
-    /// location.
+    /// Sets the fragment, such as `reply` or `#reply` for `#reply`, replacing
+    /// any in the location. Spaces and non-ASCII characters are
+    /// percent-encoded.
     pub fn with_fragment(mut self, fragment: impl Into<String>) -> Self {
-        self.fragment = Some(fragment.into());
+        let mut fragment = fragment.into();
+        if fragment.starts_with('#') {
+            fragment.remove(0);
+        }
+        self.fragment = Some(fragment);
         self
     }
 

@@ -7,7 +7,7 @@ use karmaio::{
     sync::local::mpsc::{self, Receiver},
 };
 
-use crate::Error;
+use crate::{Error, PanicError, foundation::catch_panic};
 
 /// How many sent values may wait for the client before `send` waits.
 const CAPACITY: usize = 16;
@@ -66,8 +66,9 @@ impl<T: 'static> Channel<T> {
     /// the response body is first read, and stopped at its current await when
     /// the body is dropped.
     ///
-    /// A failure other than [`ClientGone`] is reported and ends the stream
-    /// with an error, so the client can tell the response was cut short.
+    /// A failure other than [`ClientGone`], or a panic, is reported and ends
+    /// the stream with an error, so the client can tell the response was cut
+    /// short.
     pub(crate) fn new<F, E>(produce: F) -> Self
     where
         F: AsyncFnOnce(Sender<T>) -> Result<(), E> + 'static,
@@ -76,13 +77,14 @@ impl<T: 'static> Channel<T> {
         let (sender, receiver) = mpsc::channel(CAPACITY);
         let abort = sender.clone();
         let start: Start = Box::pin(async move {
-            let Err(error) = produce(Sender { inner: sender }).await else {
-                return;
+            let error = match catch_panic(produce(Sender { inner: sender })).await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error.into(),
+                Err(payload) => Error::internal(PanicError::from_payload(&*payload)),
             };
-            let error = error.into();
             if error.downcast_ref::<ClientGone>().is_none() {
-                let _ = abort.send(Err(Aborted)).await;
                 crate::report(error);
+                let _ = abort.send(Err(Aborted)).await;
             }
         });
         Self {

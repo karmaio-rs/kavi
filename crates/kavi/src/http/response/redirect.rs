@@ -24,15 +24,18 @@ const FRAGMENT: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').ad
 /// A redirect to another location, with a `302 Found` status by default.
 ///
 /// ```rust
-/// use kavi::http::Redirect;
+/// use kavi::http::{Redirect, ResponseExt};
 ///
 /// let to_checkout = Redirect::to("https://pay.example.com/checkout");
 /// let moved = Redirect::to("/new-home").permanent();
-/// let see_other = Redirect::to("/orders").status(303);
+/// let see_other = Redirect::to("/orders").with_status(303);
 /// let tabbed = Redirect::to("/posts/42").with_query([("tab", "comments")]).with_fragment("reply");
 /// ```
 ///
-/// Building a redirect never fails. An invalid location, status, or query
+/// Any other status, such as `303 See Other`, is set with
+/// [`with_status`](crate::http::ResponseExt::with_status), as on any response.
+///
+/// Building a redirect never fails. An invalid location or query
 /// becomes an [`Error`] that the application's [`crate::ErrorHandler`]
 /// reports and renders when a controller or middleware returns the redirect.
 #[derive(Debug)]
@@ -99,22 +102,10 @@ impl Redirect {
         Self::new(Target::Back)
     }
 
-    /// Sets the status, such as `303` or [`StatusCode::TEMPORARY_REDIRECT`].
-    pub fn status<S>(mut self, status: S) -> Self
-    where
-        S: TryInto<StatusCode>,
-        S::Error: std::error::Error + 'static,
-    {
-        match status.try_into() {
-            Ok(status) => self.status = status,
-            Err(error) => self.fail(Error::internal(error)),
-        }
-        self
-    }
-
     /// Makes the redirect permanent, with `301 Moved Permanently`.
-    pub fn permanent(self) -> Self {
-        self.status(StatusCode::MOVED_PERMANENTLY)
+    pub fn permanent(mut self) -> Self {
+        self.status = StatusCode::MOVED_PERMANENTLY;
+        self
     }
 
     /// Adds query parameters, replacing any of the same names in the location.
@@ -175,12 +166,6 @@ impl Redirect {
     pub fn with_input(mut self) -> Self {
         self.with_input = true;
         self
-    }
-
-    /// Returns the redirect's status.
-    #[inline]
-    pub fn status_code(&self) -> StatusCode {
-        self.status
     }
 
     fn fail(&mut self, error: Error) {

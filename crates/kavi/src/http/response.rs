@@ -13,22 +13,21 @@
 //! [`File`] streams a file with validators, conditional requests, and
 //! byte ranges once the request is known. [`Redirect`] goes to a location, a
 //! route, or back to the previous page.
-//! [`Streamed`], [`JsonStream`], and [`EventStream`] send their bodies as they
-//! are produced, from a stream or from an async closure's [`Sender`], and
-//! [`Download`] offers generated content as a file.
+//! [`Streamed`] and [`JsonStream`] send their bodies as they are produced,
+//! from a stream or from an async closure's [`Sender`], and [`Download`]
+//! offers generated content as a file. Server-sent events live in
+//! [`crate::http::sse`].
 
-mod channel;
-pub mod file;
+pub(crate) mod channel;
+mod file;
 mod parts;
 mod redirect;
-pub mod sse;
-mod streamed;
+pub(crate) mod streamed;
 
 pub use channel::{ClientGone, Sender};
 pub use file::{Disposition, File, RangePolicy};
 pub use parts::{ResponseExt, WithParts};
 pub use redirect::Redirect;
-pub use sse::{Event, EventStream, KeepAlive};
 pub use streamed::{Download, JsonStream, Streamed};
 
 pub use super::extract::{Bytes, Json, Text};
@@ -231,6 +230,28 @@ fn merge(placeholder: Response, mut completed: Response) -> Response {
 #[derive(Debug, thiserror::Error)]
 #[error("the pending file response was already completed")]
 struct Completed;
+
+/// Why a response was built with an invalid part, such as a malformed media
+/// type, kept until the response is returned.
+///
+/// It is `Send + Sync` so that responses waiting in extensions, such as a
+/// [`File`], can hold it.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Invalid(pub(crate) Cow<'static, str>);
+
+/// Parses a media type given to a response, such as `"text/csv"`.
+pub(crate) fn parse_media_type(text: &str) -> Result<mime::Mime, Invalid> {
+    text.parse()
+        .map_err(|error| Invalid(format!("`{text}` isn't a valid media type: {error}").into()))
+}
+
+/// Converts a value given to a response into a header value named `name`.
+pub(crate) fn header_value<V: TryInto<HeaderValue>>(value: V, name: &str) -> Result<HeaderValue, Invalid> {
+    value
+        .try_into()
+        .map_err(|_| Invalid(format!("the `{name}` value isn't a valid header value").into()))
+}
 
 /// Keeps a failed conversion from being relabeled by a surrounding status tuple.
 #[derive(Clone, Copy, Debug)]

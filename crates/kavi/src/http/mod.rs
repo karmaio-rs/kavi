@@ -5,7 +5,8 @@
 //! and run extractors. [`input`] holds the [`Input`](input::Input) structs
 //! that the query string and the body are read into, and their errors.
 //! [`extract`] contains extractor traits, values, and their typed errors;
-//! [`response`] contains response types implementing [`IntoResponse`]. Streaming messages
+//! [`response`] contains response types implementing [`IntoResponse`], and
+//! [`sse`] sends server-sent events. Streaming messages
 //! use [`Body`]. With the `cookies` feature, [`cookies`] reads request
 //! cookies and sends response cookies.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
@@ -42,6 +43,7 @@ mod metadata;
 pub mod middleware;
 pub mod multipart;
 pub mod response;
+pub mod sse;
 
 mod query;
 mod request;
@@ -66,8 +68,8 @@ pub use metadata::MetadataError;
 pub(crate) use metadata::{RequestMetadata, apply_forwarded};
 pub use request::{ConnectionInfo, Peer, RequestExt};
 pub use response::{
-    ClientGone, Created, Disposition, Download, Event, EventStream, File, Html, IntoResponse, JsonStream, NoContent,
-    RangePolicy, Redirect, ResponseExt, Sender, Streamed, Text, WithParts,
+    ClientGone, Created, Download, File, Html, IntoResponse, JsonStream, NoContent, Redirect, ResponseExt, Sender,
+    Streamed, Text, WithParts,
 };
 /// A non-canonical reason phrase, set as a response extension.
 ///

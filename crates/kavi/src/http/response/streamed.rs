@@ -11,7 +11,7 @@ use karmaio::stream::{Stream, StreamExt};
 use mime::Mime;
 
 use super::{
-    IntoResponse,
+    IntoResponse, Invalid,
     channel::{Channel, Sender},
     file::{content_disposition, mime_header, sanitize_filename},
 };
@@ -38,7 +38,7 @@ use crate::{
 #[must_use]
 pub struct Streamed {
     body: Body,
-    content_type: Mime,
+    content_type: Result<Mime, Invalid>,
 }
 
 impl Streamed {
@@ -49,6 +49,19 @@ impl Streamed {
         D: Into<Bytes> + 'static,
     {
         Self::from_body(Body::from_stream(chunks.map(Ok::<D, Infallible>)))
+    }
+
+    /// Streams each chunk of a fallible stream.
+    ///
+    /// A failure is reported and ends the response abruptly, so the client
+    /// can tell it was cut short.
+    pub fn try_new<S, D, E>(chunks: S) -> Self
+    where
+        S: Stream<Item = Result<D, E>> + 'static,
+        D: Into<Bytes> + 'static,
+        E: Into<Error> + 'static,
+    {
+        Self::from_body(Body::from_stream(reported(chunks)))
     }
 
     /// Streams the chunks an async closure sends.
@@ -70,13 +83,16 @@ impl Streamed {
     fn from_body(body: Body) -> Self {
         Self {
             body,
-            content_type: mime::TEXT_PLAIN_UTF_8,
+            content_type: Ok(mime::TEXT_PLAIN_UTF_8),
         }
     }
 
-    /// Sets the media type, such as `text/markdown`.
-    pub fn content_type(mut self, content_type: Mime) -> Self {
-        self.content_type = content_type;
+    /// Sets the media type, such as `"text/markdown"`. A media type that
+    /// doesn't parse responds with a server error.
+    pub fn content_type(mut self, content_type: impl AsRef<str>) -> Self {
+        if self.content_type.is_ok() {
+            self.content_type = super::parse_media_type(content_type.as_ref());
+        }
         self
     }
 }
@@ -85,13 +101,21 @@ impl IntoResponse for Streamed {
     /// Responds with the chunks as they're produced, telling proxies such as
     /// nginx not to buffer them with `X-Accel-Buffering: no`.
     fn into_response(self) -> Response {
+        match self.into_outcome() {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    fn into_outcome(self) -> Result<Response, Error> {
+        let content_type = self.content_type.map_err(Error::internal)?;
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
-        if let Some(value) = mime_header(&self.content_type) {
+        if let Some(value) = mime_header(&content_type) {
             headers.insert(CONTENT_TYPE, value);
         }
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-        response
+        Ok(response)
     }
 }
 
@@ -193,10 +217,10 @@ struct JsonArray<S> {
 /// A failure that ended a streamed response after it was reported.
 #[derive(Debug, thiserror::Error)]
 #[error("the streamed response ended early")]
-pub(super) struct Interrupted;
+pub(crate) struct Interrupted;
 
 /// Reports each failure of a fallible stream, ending the response it feeds.
-pub(super) fn reported<S, T, E>(items: S) -> impl Stream<Item = Result<T, Interrupted>>
+pub(crate) fn reported<S, T, E>(items: S) -> impl Stream<Item = Result<T, Interrupted>>
 where
     S: Stream<Item = Result<T, E>>,
     E: Into<Error>,
@@ -274,7 +298,7 @@ impl<S> JsonArray<S> {
 pub struct Download {
     name: String,
     body: Body,
-    content_type: Mime,
+    content_type: Result<Mime, Invalid>,
 }
 
 impl Download {
@@ -285,7 +309,7 @@ impl Download {
         Self {
             name,
             body: contents.into(),
-            content_type,
+            content_type: Ok(content_type),
         }
     }
 
@@ -313,25 +337,36 @@ impl Download {
         Self::new(name, Body::from_stream(reported(chunks)))
     }
 
-    /// Overrides the media type guessed from the name.
-    pub fn content_type(mut self, content_type: Mime) -> Self {
-        self.content_type = content_type;
+    /// Overrides the media type guessed from the name, such as `"text/csv"`.
+    /// A media type that doesn't parse responds with a server error.
+    pub fn content_type(mut self, content_type: impl AsRef<str>) -> Self {
+        if self.content_type.is_ok() {
+            self.content_type = super::parse_media_type(content_type.as_ref());
+        }
         self
     }
 }
 
 impl IntoResponse for Download {
     fn into_response(self) -> Response {
+        match self.into_outcome() {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    fn into_outcome(self) -> Result<Response, Error> {
+        let content_type = self.content_type.map_err(Error::internal)?;
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
-        if let Some(value) = mime_header(&self.content_type) {
+        if let Some(value) = mime_header(&content_type) {
             headers.insert(CONTENT_TYPE, value);
         }
         let name = sanitize_filename(&self.name);
         if let Some(value) = content_disposition(Some(super::Disposition::Attachment), name.as_deref(), false) {
             headers.insert(CONTENT_DISPOSITION, value);
         }
-        response
+        Ok(response)
     }
 }
 

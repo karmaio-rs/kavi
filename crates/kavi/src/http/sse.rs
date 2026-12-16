@@ -1,6 +1,18 @@
 //! Server-sent event responses over native Karmaio streams.
 //!
 //! Build events with [`Event`] and return [`EventStream`] from a controller.
+//! Text and [`Json`] values convert into unnamed events:
+//!
+//! ```rust
+//! use kavi::http::{Json, sse::{Event, EventStream}};
+//!
+//! let progress = EventStream::channel(async |sender| {
+//!     sender.send(Json([25, 50])).await?;
+//!     sender.send(Event::new("done", "Finished")).await?;
+//!     Ok::<_, kavi::Error>(())
+//! });
+//! ```
+//!
 //! Inactivity comments are sent every 15 seconds by default. Producers own
 //! their state but need not be `Send`, `Sync`, or `Unpin`. Only
 //! [`EventStream::channel`] spawns a producer task. Source buffering and
@@ -8,11 +20,10 @@
 //!
 //! Event IDs allow clients to send `Last-Event-ID` on reconnection; applications
 //! own replay and retention. Late source errors terminate the response body and
-//! cannot replace the already-sent HTTP status or headers. Event-builder panics
-//! during body production are outside the application's dispatch panic hook.
-//! Dropping a body preserves runtime buffer safety without certifying producer
-//! I/O settlement or asynchronous cleanup. Drive serving shutdown before closing
-//! application resources. Proxy buffering must also be configured appropriately.
+//! cannot replace the already-sent HTTP status or headers. An invalid event is
+//! reported and skipped. Dropping a body preserves runtime buffer safety
+//! without certifying producer I/O settlement or asynchronous cleanup. Proxy
+//! buffering must also be configured appropriately.
 
 // Event encoding is adapted from Axum's response/sse.rs under the MIT license.
 // Copyright (c) 2019–2025 axum Contributors.
@@ -30,16 +41,20 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, header};
+use jiff::SignedDuration;
 use karmaio::stream::{Stream, StreamExt};
 
-use super::{
-    channel::{Channel, Sender},
-    streamed::reported,
-};
-use crate::http::{
-    Body, Response,
-    body::{Error as BodyError, Frame, HttpBody, SizeHint, TrailerHint},
-    response::IntoResponse,
+use crate::{
+    Error,
+    http::{
+        Body, Json, Response,
+        body::{Error as BodyError, Frame, HttpBody, SizeHint, TrailerHint},
+        response::{
+            IntoResponse, Invalid,
+            channel::{Channel, Sender},
+            streamed::reported,
+        },
+    },
 };
 
 /// A server-sent event response (`text/event-stream`).
@@ -48,7 +63,7 @@ use crate::http::{
 /// to [`Self::new`] or, when it can fail, [`Self::try_new`]:
 ///
 /// ```rust
-/// use kavi::http::{Event, EventStream};
+/// use kavi::http::sse::{Event, EventStream};
 ///
 /// let progress = EventStream::channel(async |sender| {
 ///     for percent in [25, 50, 100] {
@@ -69,7 +84,7 @@ use crate::http::{
 /// server that replaces this one.
 #[must_use]
 pub struct EventStream {
-    make: Box<dyn FnOnce(Option<KeepAlive>, Option<Event>) -> Body>,
+    make: Box<dyn FnOnce(Option<KeepAlive>, Option<Bytes>) -> Body>,
     keep_alive: Option<KeepAlive>,
     end: Option<Event>,
 }
@@ -119,7 +134,7 @@ impl EventStream {
     /// The closure starts once the response body is first read, carrying the
     /// request's context, and stops at its current await when the client
     /// disconnects; a later [`Sender::send`] fails with
-    /// [`super::ClientGone`], which `?` turns into a quiet stop. Any other
+    /// [`ClientGone`](crate::http::ClientGone), which `?` turns into a quiet stop. Any other
     /// error, or a panic, is reported and ends the stream without its final
     /// event.
     pub fn channel<F, E>(produce: F) -> Self
@@ -157,12 +172,32 @@ impl EventStream {
 
 impl IntoResponse for EventStream {
     fn into_response(self) -> Response {
-        let mut response = Response::new((self.make)(self.keep_alive, self.end));
+        match self.into_outcome() {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    /// Fails with a server error when the keep-alive policy or the final
+    /// event is invalid.
+    fn into_outcome(self) -> Result<Response, Error> {
+        if let Some(failure) = self
+            .keep_alive
+            .as_ref()
+            .and_then(|keep_alive| keep_alive.failure.clone())
+        {
+            return Err(Error::internal(failure));
+        }
+        let end = match self.end.map(Event::into_frame).transpose() {
+            Ok(end) => end,
+            Err(failure) => return Err(Error::internal(failure)),
+        };
+        let mut response = Response::new((self.make)(self.keep_alive, end));
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-        response
+        Ok(response)
     }
 }
 
@@ -182,12 +217,16 @@ impl std::fmt::Debug for EventStream {
 /// normalizes CRLF, CR, and LF into separate `data:` lines, preserving empty
 /// data and trailing empty lines. A block without data does not dispatch a
 /// browser message, but can update its reconnection state or carry comments.
-/// Single-value fields may be set once; comments may be repeated.
+///
+/// Building an event never panics. A name, ID, or comment containing a line
+/// break, a field set twice, or data that can't be serialized makes the event
+/// invalid: an [`EventStream`] reports it and skips it, and the stream goes on.
 #[derive(Clone, Debug, Default)]
 #[must_use]
 pub struct Event {
     buffer: BytesMut,
     fields: u8,
+    failure: Option<Invalid>,
 }
 
 const DATA: u8 = 1;
@@ -198,18 +237,15 @@ const RETRY: u8 = 8;
 impl Event {
     /// Creates an event named `name` carrying `data`, a shorthand for
     /// `Event::default().event(name).data(data)`.
-    ///
-    /// # Panics
-    /// Panics if the name contains CR or LF.
     pub fn new(name: impl AsRef<str>, data: impl AsRef<str>) -> Self {
         Self::default().event(name).data(data)
     }
 
     /// Sets the event's data, including an empty string or multiple lines.
-    ///
-    /// # Panics
-    /// Panics if data was already set through this method or [`Self::json_data`].
-    pub fn data(self, text: impl AsRef<str>) -> Self {
+    pub fn data(mut self, text: impl AsRef<str>) -> Self {
+        if !self.claim(DATA, "the event's data was already set") {
+            return self;
+        }
         let mut writer = DataWriter::new(self);
         writer
             .write_all(text.as_ref().as_bytes())
@@ -219,81 +255,107 @@ impl Event {
 
     /// Serializes a value as compact JSON in the event's data fields.
     ///
-    /// # Errors
-    /// Returns an internal framework error retaining the serialization source.
-    /// A failed serialization discards the partially encoded event.
-    ///
-    /// # Panics
-    /// Panics if data was already set through this method or [`Self::data`].
-    pub fn json_data<T: serde::Serialize>(self, value: T) -> Result<Self, crate::Error> {
+    /// [`Json`] converts into an unnamed event this way, so
+    /// `sender.send(Json(progress))` sends it directly.
+    pub fn json_data<T: serde::Serialize>(mut self, value: T) -> Self {
+        if !self.claim(DATA, "the event's data was already set") {
+            return self;
+        }
+        let start = self.buffer.len();
         let mut writer = DataWriter::new(self);
-        serde_json::to_writer(&mut writer, &value).map_err(crate::Error::internal)?;
-        Ok(writer.finish())
+        match serde_json::to_writer(&mut writer, &value) {
+            Ok(()) => writer.finish(),
+            Err(error) => {
+                let mut event = writer.event;
+                event.buffer.truncate(start);
+                event.fail(format!("the event's JSON data can't be serialized: {error}"));
+                event
+            }
+        }
     }
 
     /// Sets the event name used by the browser's event listener.
-    ///
-    /// # Panics
-    /// Panics if the name contains CR or LF, or a name was already set.
     pub fn event(mut self, name: impl AsRef<str>) -> Self {
-        self.claim(EVENT, "event name was already set");
-        self.field("event", name.as_ref());
+        if self.claim(EVENT, "the event's name was already set") {
+            self.field("event", name.as_ref(), "name");
+        }
         self
     }
 
     /// Sets the event ID; an empty ID resets the client's last event ID.
-    ///
-    /// # Panics
-    /// Panics if the ID contains CR, LF, or NUL, or an ID was already set.
     pub fn id(mut self, id: impl AsRef<str>) -> Self {
-        self.claim(ID, "event ID was already set");
+        if !self.claim(ID, "the event's ID was already set") {
+            return self;
+        }
         let id = id.as_ref();
-        assert!(!id.contains('\0'), "event IDs must not contain NUL");
-        self.field("id", id);
+        if id.contains('\0') {
+            self.fail(format!("the event's ID can't contain NUL: `{}`", id.escape_debug()));
+            return self;
+        }
+        self.field("id", id, "ID");
         self
     }
 
-    /// Sets a reconnection delay hint, truncating sub-millisecond precision.
+    /// Sets a reconnection delay hint, such as `SignedDuration::from_secs(5)`,
+    /// in whole milliseconds. A negative delay makes the event invalid.
     ///
-    /// The complete duration is formatted without narrowing its millisecond
-    /// count. Clients choose their actual reconnection policy.
-    ///
-    /// # Panics
-    /// Panics if retry timing was already set.
-    pub fn retry(mut self, duration: Duration) -> Self {
-        self.claim(RETRY, "event retry timing was already set");
-        writeln!(&mut self.buffer, "retry: {}", duration.as_millis()).expect("writing event bytes is infallible");
+    /// Clients choose their actual reconnection policy.
+    pub fn retry(mut self, delay: SignedDuration) -> Self {
+        if !self.claim(RETRY, "the event's retry timing was already set") {
+            return self;
+        }
+        if delay.is_negative() {
+            self.fail(format!("the event's retry timing can't be negative: {delay:?}"));
+            return self;
+        }
+        writeln!(&mut self.buffer, "retry: {}", delay.as_millis()).expect("writing event bytes is infallible");
         self
     }
 
     /// Appends a comment line, which does not dispatch a browser message.
-    ///
-    /// # Panics
-    /// Panics if the comment contains CR or LF.
     pub fn comment(mut self, text: impl AsRef<str>) -> Self {
-        self.field("", text.as_ref());
+        self.field("", text.as_ref(), "comment");
         self
     }
 
-    fn claim(&mut self, field: u8, message: &'static str) {
-        assert!(self.fields & field == 0, "{message}");
+    /// Marks `field` as set, or makes the event invalid when it already was.
+    fn claim(&mut self, field: u8, message: &'static str) -> bool {
+        if self.fields & field != 0 {
+            self.fail(message);
+            return false;
+        }
         self.fields |= field;
+        true
     }
 
-    fn field(&mut self, name: &str, value: &str) {
-        assert!(
-            memchr::memchr2(b'\r', b'\n', value.as_bytes()).is_none(),
-            "event metadata must not contain CR or LF"
-        );
+    fn field(&mut self, name: &str, value: &str, label: &str) {
+        if memchr::memchr2(b'\r', b'\n', value.as_bytes()).is_some() {
+            self.fail(format!(
+                "the event's {label} can't contain a line break: `{}`",
+                value.escape_debug()
+            ));
+            return;
+        }
         self.buffer.extend_from_slice(name.as_bytes());
         self.buffer.extend_from_slice(b": ");
         self.buffer.extend_from_slice(value.as_bytes());
         self.buffer.extend_from_slice(b"\n");
     }
 
-    fn into_bytes(mut self) -> Bytes {
+    /// Keeps the first reason the event is invalid.
+    fn fail(&mut self, reason: impl Into<std::borrow::Cow<'static, str>>) {
+        if self.failure.is_none() {
+            self.failure = Some(Invalid(reason.into()));
+        }
+    }
+
+    /// The encoded block, or why the event is invalid.
+    fn into_frame(mut self) -> Result<Bytes, Invalid> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
         self.buffer.extend_from_slice(b"\n");
-        self.buffer.freeze()
+        Ok(self.buffer.freeze())
     }
 }
 
@@ -313,6 +375,14 @@ impl From<&str> for Event {
     }
 }
 
+/// An unnamed event carrying the value as JSON data.
+impl<T: serde::Serialize> From<Json<T>> for Event {
+    #[inline]
+    fn from(Json(value): Json<T>) -> Self {
+        Self::default().json_data(value)
+    }
+}
+
 // The writer keeps CRLF normalization independent of serializer write boundaries.
 // The initial prefix is unconditional so empty data still dispatches an event.
 struct DataWriter {
@@ -322,7 +392,6 @@ struct DataWriter {
 
 impl DataWriter {
     fn new(mut event: Event) -> Self {
-        event.claim(DATA, "event data was already set");
         event.buffer.extend_from_slice(b"data: ");
         Self {
             event,
@@ -370,11 +439,15 @@ impl Write for DataWriter {
 /// [`EventStream`] uses unless configured with [`EventStream::keep_alive`] or
 /// turned off. Time is measured at body production, not as acknowledgement
 /// of network delivery.
+///
+/// An interval that isn't positive, or comment text with a line break, makes
+/// the stream respond with a server error instead.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct KeepAlive {
     interval: Duration,
     comment: Bytes,
+    failure: Option<Invalid>,
 }
 
 impl KeepAlive {
@@ -384,26 +457,37 @@ impl KeepAlive {
         Self::default()
     }
 
-    /// Changes the maximum interval without an emitted event or comment.
-    ///
-    /// # Panics
-    /// Panics for zero or a duration that cannot form an `Instant` deadline.
-    pub fn interval(mut self, interval: Duration) -> Self {
-        assert!(
-            !interval.is_zero() && Instant::now().checked_add(interval).is_some(),
-            "keepalive interval must be nonzero and form a representable deadline"
-        );
-        self.interval = interval;
+    /// Changes the longest time without an event or comment, such as
+    /// `SignedDuration::from_secs(30)`.
+    pub fn interval(mut self, interval: SignedDuration) -> Self {
+        match Duration::try_from(interval) {
+            Ok(interval) if !interval.is_zero() && Instant::now().checked_add(interval).is_some() => {
+                self.interval = interval;
+            }
+            _ => self.fail(format!(
+                "the keep-alive interval must be positive and finite: {interval:?}"
+            )),
+        }
         self
     }
 
-    /// Changes the comment text without dispatching a browser message.
-    ///
-    /// # Panics
-    /// Panics if the text contains CR or LF.
+    /// Changes the comment text, which doesn't dispatch a browser message.
     pub fn text(mut self, text: impl AsRef<str>) -> Self {
-        self.comment = Event::default().comment(text).into_bytes();
+        match Event::default().comment(text).into_frame() {
+            Ok(comment) => self.comment = comment,
+            Err(failure) => {
+                if self.failure.is_none() {
+                    self.failure = Some(failure);
+                }
+            }
+        }
         self
+    }
+
+    fn fail(&mut self, reason: String) {
+        if self.failure.is_none() {
+            self.failure = Some(Invalid(reason.into()));
+        }
     }
 }
 
@@ -413,6 +497,7 @@ impl Default for KeepAlive {
         Self {
             interval: Duration::from_secs(15),
             comment: Bytes::from_static(b":\n\n"),
+            failure: None,
         }
     }
 }
@@ -428,8 +513,8 @@ enum Source<S> {
 struct SseBody<S> {
     source: Source<S>,
     keep_alive: Option<Heartbeat>,
-    /// A final event sent once the source is exhausted.
-    end: Option<Event>,
+    /// A final event, already encoded, sent once the source is exhausted.
+    end: Option<Bytes>,
     /// Completes once the worker starts stopping, which ends the stream.
     stopping: Pin<Box<dyn Future<Output = ()>>>,
 }
@@ -470,18 +555,28 @@ where
         match next {
             Poll::Ready((stream, Ok(Some(event)))) => {
                 self.source = Source::Idle(stream);
+                let event = match event.into_frame() {
+                    Ok(event) => event,
+                    Err(failure) => {
+                        // An invalid event is skipped; ask to be polled again
+                        // for the next one.
+                        crate::report(Error::internal(failure));
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                };
                 if let Some(keep_alive) = &mut self.keep_alive
                     && let Err(error) = keep_alive.reset()
                 {
                     self.finish();
                     return Poll::Ready(Err(error));
                 }
-                Poll::Ready(Ok(Some(Frame::data(event.into_bytes()))))
+                Poll::Ready(Ok(Some(Frame::data(event))))
             }
             Poll::Ready((_, Ok(None))) => {
                 self.finish();
                 match self.end.take() {
-                    Some(end) => Poll::Ready(Ok(Some(Frame::data(end.into_bytes())))),
+                    Some(end) => Poll::Ready(Ok(Some(Frame::data(end)))),
                     None => Poll::Ready(Ok(None)),
                 }
             }

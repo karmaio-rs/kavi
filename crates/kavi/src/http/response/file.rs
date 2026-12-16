@@ -57,7 +57,7 @@ use crate::{
     },
 };
 
-use super::{Pending, StatusFixed};
+use super::{Invalid, Pending, StatusFixed};
 
 /// The default maximum bytes read per frame.
 const DEFAULT_CHUNK: usize = 64 * 1024;
@@ -111,8 +111,6 @@ enum EtagMode {
     None,
     /// Use a caller-supplied, validated entity tag.
     Explicit(HeaderValue),
-    /// A caller-supplied tag that isn't a valid entity tag.
-    Invalid,
 }
 
 /// Where the file comes from.
@@ -145,6 +143,7 @@ pub struct File {
     range_policy: RangePolicy,
     chunk_size: usize,
     delete_after_send: bool,
+    failure: Option<Invalid>,
 }
 
 impl File {
@@ -193,26 +192,37 @@ impl File {
             range_policy: RangePolicy::Single,
             chunk_size: DEFAULT_CHUNK,
             delete_after_send: false,
+            failure: None,
         }
     }
 
-    /// Overrides the media type used for `Content-Type`, such as for a file
-    /// stored without an extension.
+    /// Overrides the media type used for `Content-Type`, such as
+    /// `"image/png"` for a file stored without an extension.
     ///
     /// Scriptable types such as HTML, XML, and SVG default to an attachment
-    /// disposition unless [`Self::inline`] is called explicitly.
-    pub fn content_type(mut self, content_type: Mime) -> Self {
-        self.content_type = Some(content_type);
+    /// disposition unless [`Self::inline`] is called explicitly. A media type
+    /// that doesn't parse responds with a server error.
+    pub fn content_type(mut self, content_type: impl AsRef<str>) -> Self {
+        match super::parse_media_type(content_type.as_ref()) {
+            Ok(content_type) => self.content_type = Some(content_type),
+            Err(failure) => self.fail(failure),
+        }
         self
     }
 
-    /// Sets `Content-Encoding` for an already-encoded file.
+    /// Sets `Content-Encoding` for an already-encoded file, such as `"gzip"`.
     ///
     /// The caller is responsible for choosing the encoding and negotiating it
     /// with the client. This type does not inspect `Accept-Encoding` or add
-    /// `Vary`.
-    pub fn content_encoding(mut self, content_encoding: HeaderValue) -> Self {
-        self.content_encoding = Some(content_encoding);
+    /// `Vary`. A value that isn't a valid header responds with a server error.
+    pub fn content_encoding<V>(mut self, content_encoding: V) -> Self
+    where
+        V: TryInto<HeaderValue>,
+    {
+        match super::header_value(content_encoding, "Content-Encoding") {
+            Ok(value) => self.content_encoding = Some(value),
+            Err(failure) => self.fail(failure),
+        }
         self
     }
 
@@ -244,12 +254,19 @@ impl File {
         self
     }
 
-    /// Sets `Cache-Control`.
+    /// Sets `Cache-Control`, such as `"private, max-age=600"`.
     ///
     /// No cache policy is emitted by default. A controller returning a private
-    /// file should choose an explicit policy rather than inheriting a public one.
-    pub fn cache_control(mut self, cache_control: HeaderValue) -> Self {
-        self.cache_control = Some(cache_control);
+    /// file should choose an explicit policy rather than inheriting a public
+    /// one. A value that isn't a valid header responds with a server error.
+    pub fn cache_control<V>(mut self, cache_control: V) -> Self
+    where
+        V: TryInto<HeaderValue>,
+    {
+        match super::header_value(cache_control, "Cache-Control") {
+            Ok(value) => self.cache_control = Some(value),
+            Err(failure) => self.fail(failure),
+        }
         self
     }
 
@@ -268,10 +285,10 @@ impl File {
     /// [`Self::no_etag`] to omit the header entirely.
     pub fn etag(mut self, etag: impl AsRef<str>) -> Self {
         let etag = etag.as_ref().trim();
-        self.etag = match is_entity_tag(etag).then(|| HeaderValue::from_str(etag).ok()).flatten() {
-            Some(value) => EtagMode::Explicit(value),
-            None => EtagMode::Invalid,
-        };
+        match is_entity_tag(etag).then(|| HeaderValue::from_str(etag).ok()).flatten() {
+            Some(value) => self.etag = EtagMode::Explicit(value),
+            None => self.fail(Invalid(format!("`{etag}` isn't a valid entity tag").into())),
+        }
         self
     }
 
@@ -312,6 +329,12 @@ impl File {
         self
     }
 
+    fn fail(&mut self, failure: Invalid) {
+        if self.failure.is_none() {
+            self.failure = Some(failure);
+        }
+    }
+
     /// Opens the file and builds its response for `request`.
     pub(crate) async fn complete(mut self, request: &Request) -> Result<Response, Error> {
         let (file, metadata, guessed, delete) = match self.source {
@@ -331,12 +354,6 @@ impl File {
         };
         if !metadata.is_file() {
             return Err(Error::not_found());
-        }
-        if matches!(self.etag, EtagMode::Invalid) {
-            return Err(Error::internal(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid entity tag",
-            )));
         }
         let mut response = self.respond(file, &metadata, guessed, &RequestSnapshot::from_request(request));
         // Only a sent body uses up the file: a `HEAD`, a `304`, or a failed
@@ -376,7 +393,7 @@ impl File {
 
         let etag = match etag {
             EtagMode::Auto => modified.and_then(|modified| make_etag(len, modified)),
-            EtagMode::None | EtagMode::Invalid => None,
+            EtagMode::None => None,
             EtagMode::Explicit(value) => Some(value),
         };
         let last_modified = if last_modified {
@@ -471,12 +488,24 @@ impl IntoResponse for File {
     /// relabel the status computed from the request. Headers and cookies
     /// added to the placeholder carry over to the completed response.
     fn into_response(self) -> Response {
+        match self.into_outcome() {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    /// Fails with a server error when the file was given an invalid media
+    /// type, header value, or entity tag.
+    fn into_outcome(mut self) -> Result<Response, Error> {
+        if let Some(failure) = self.failure.take() {
+            return Err(Error::internal(failure));
+        }
         let mut response = Response::new(Body::empty());
         response
             .extensions_mut()
             .insert(Pending::File(Arc::new(Mutex::new(Some(self)))));
         response.extensions_mut().insert(StatusFixed);
-        response
+        Ok(response)
     }
 }
 

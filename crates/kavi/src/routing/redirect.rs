@@ -9,7 +9,7 @@ use super::RouteParams;
 use crate::{
     Error, context,
     dispatch::Controller,
-    http::{IntoResponse, Redirect, Request, Response, StatusCode},
+    http::{IntoResponse, Redirect, Request, Response, ResponseExt, StatusCode},
     routing::Untyped,
     services::Dependencies,
 };
@@ -244,7 +244,7 @@ impl Controller for RedirectTo {
         let context = context::current()?;
         let params = context.route().map(|route| route.params()).unwrap_or_default();
         Redirect::to(destination.fill(params))
-            .status(self.status)
+            .with_status(self.status)
             .into_outcome()
     }
 }

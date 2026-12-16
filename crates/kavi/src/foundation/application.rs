@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::SignedDuration;
+
 use crate::{
     Error, PanicError,
     context::{self, Context, RequestInfo},
@@ -113,7 +115,8 @@ impl Application {
     /// serving has stopped, before [`Self::shutdown`], with what remains of
     /// `APP_SHUTDOWN_TIMEOUT`; an application embedded in another server
     /// should do the same.
-    pub async fn drain_background(&self, grace: Duration) {
+    pub async fn drain_background(&self, grace: SignedDuration) {
+        let grace = crate::support::duration::to_std(grace);
         let deadline = Instant::now().checked_add(grace).unwrap_or_else(far_future);
         self.parts.background.drain(deadline).await;
     }

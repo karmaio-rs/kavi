@@ -36,6 +36,7 @@ use std::{
     time::Duration,
 };
 
+use jiff::SignedDuration;
 use karmaio::net::tcp::TcpListener;
 
 use crate::{
@@ -76,9 +77,9 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// How long a connection may wait for a request before it closes. Keep it
     /// above the idle timeout of the proxy in front of the server.
-    pub idle_timeout: Duration,
+    pub idle_timeout: SignedDuration,
     /// How long a request body may go without sending bytes before reading it fails.
-    pub body_timeout: Duration,
+    pub body_timeout: SignedDuration,
 }
 
 impl Section for ServerConfig {
@@ -86,8 +87,8 @@ impl Section for ServerConfig {
         let host = loader.field::<String>(FieldSpec::new("SERVER_HOST").default("127.0.0.1"));
         let port = loader.field::<u16>(FieldSpec::new("SERVER_PORT").default("8000"));
         let max_connections = loader.field::<usize>(FieldSpec::new("SERVER_MAX_CONNECTIONS").default("8192"));
-        let idle_timeout = loader.field::<Duration>(FieldSpec::new("SERVER_IDLE_TIMEOUT").default("75s"));
-        let body_timeout = loader.field::<Duration>(FieldSpec::new("SERVER_BODY_TIMEOUT").default("60s"));
+        let idle_timeout = loader.field::<SignedDuration>(FieldSpec::new("SERVER_IDLE_TIMEOUT").default("75s"));
+        let body_timeout = loader.field::<SignedDuration>(FieldSpec::new("SERVER_BODY_TIMEOUT").default("60s"));
         Some(Self {
             host: host?,
             port: port?,
@@ -198,7 +199,7 @@ impl Host for Http {
     ) -> Result<(), Error> {
         let listener = TcpListener::from_std(process.listener.try_clone()?)?;
         let mut server = Http1Server::new();
-        server.idle_timeout(process.idle_timeout);
+        server.protocol().idle_timeout(process.idle_timeout);
         server.protocol().body_progress_timeout(process.body_timeout);
         let limit = NonZeroUsize::new(process.max_connections).unwrap_or(NonZeroUsize::MIN);
         server
@@ -219,6 +220,7 @@ impl Host for Http {
     }
 }
 
-fn nonzero(duration: Duration) -> Option<Duration> {
+fn nonzero(duration: SignedDuration) -> Option<Duration> {
+    let duration = crate::support::duration::to_std(duration);
     (!duration.is_zero()).then_some(duration)
 }

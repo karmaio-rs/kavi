@@ -4,7 +4,7 @@
 //! attribute naming the variable behind each field:
 //!
 //! ```rust
-//! use std::time::Duration;
+//! use jiff::SignedDuration;
 //! use kavi::config::{Config, Environment, Secret, Section, Sections};
 //!
 //! #[derive(Debug, Section)]
@@ -12,7 +12,7 @@
 //!     #[env("STRIPE_KEY")]
 //!     pub key: Secret<String>,
 //!     #[env("STRIPE_TIMEOUT", default = "10s")]
-//!     pub timeout: Duration,
+//!     pub timeout: SignedDuration,
 //!     #[env("STRIPE_REGIONS", separator = ",", default = "us")]
 //!     pub regions: Vec<String>,
 //!     #[env("STRIPE_ACCOUNT")]
@@ -24,7 +24,7 @@
 //! let environment = Environment::empty().set("STRIPE_KEY", "sk_test").set("STRIPE_REGIONS", "us, eu");
 //! let config = Config::load(&sections, &environment)?;
 //! let stripe = config.get::<StripeConfig>().expect("declared above");
-//! assert_eq!(stripe.timeout, Duration::from_secs(10));
+//! assert_eq!(stripe.timeout, SignedDuration::from_secs(10));
 //! assert_eq!(stripe.regions, ["us", "eu"]);
 //! # Ok::<(), kavi::config::ConfigError>(())
 //! ```

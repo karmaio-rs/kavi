@@ -208,7 +208,7 @@ fn serve(configuration: Configuration) -> ExitCode {
         processes: Arc::new(processes),
         phase,
         reports,
-        grace: app.shutdown_timeout,
+        grace: crate::support::duration::to_std(app.shutdown_timeout),
         count,
     };
     tracing::info!(workers = count, environment = %app.env, "Starting {}", app.name);
@@ -364,7 +364,10 @@ async fn work(index: usize, shared: Shared) {
         }
         let deadline = stopped_at.get().unwrap_or_else(Instant::now) + shared.grace;
         application
-            .drain_background(deadline.saturating_duration_since(Instant::now()))
+            .drain_background(
+                jiff::SignedDuration::try_from(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or(jiff::SignedDuration::MAX),
+            )
             .await;
     }
     application.shutdown().await;

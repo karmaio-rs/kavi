@@ -9,13 +9,14 @@ use std::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
+use jiff::SignedDuration;
 use serde_json::Value;
 
 use super::Write;
-use crate::{Error, services::ServiceRef, services::__private::LocalFuture};
+use crate::{Error, services::__private::LocalFuture, services::ServiceRef};
 
 /// Keeps session payloads by session ID. Implement it to add a session driver.
 ///
@@ -25,13 +26,13 @@ use crate::{Error, services::ServiceRef, services::__private::LocalFuture};
 /// [`SessionDrivers::extend`](super::SessionDrivers::extend):
 ///
 /// ```rust
-/// use std::time::Duration;
+/// use jiff::SignedDuration;
 /// use kavi::{Error, session::{Identity, SessionStore, Write}};
 ///
 /// pub struct MemcachedStore { /* a client */ }
 ///
 /// impl SessionStore for MemcachedStore {
-///     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>, Error> {
+///     async fn read(&self, id: &str, lifetime: SignedDuration) -> Result<Option<String>, Error> {
 ///         // get session:{id}...
 ///         # Ok(None)
 ///     }
@@ -40,7 +41,7 @@ use crate::{Error, services::ServiceRef, services::__private::LocalFuture};
 ///         &self,
 ///         id: &str,
 ///         payload: String,
-///         lifetime: Duration,
+///         lifetime: SignedDuration,
 ///         _identity: &Identity,
 ///         write: Write,
 ///     ) -> Result<(), Error> {
@@ -69,7 +70,7 @@ pub trait SessionStore: 'static {
     ///
     /// # Errors
     /// Fails when the store can't be read. A missing or expired session isn't an error.
-    async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>, Error>;
+    async fn read(&self, id: &str, lifetime: SignedDuration) -> Result<Option<String>, Error>;
 
     /// Stores a session's payload.
     ///
@@ -90,7 +91,7 @@ pub trait SessionStore: 'static {
         &self,
         id: &str,
         payload: String,
-        lifetime: Duration,
+        lifetime: SignedDuration,
         identity: &Identity,
         write: Write,
     ) -> Result<(), Error>;
@@ -123,7 +124,7 @@ pub trait SessionStore: 'static {
     ///
     /// # Errors
     /// Fails when the store can't be cleaned.
-    async fn collect_garbage(&self, lifetime: Duration) -> Result<(), Error> {
+    async fn collect_garbage(&self, lifetime: SignedDuration) -> Result<(), Error> {
         let _ = lifetime;
         Ok(())
     }
@@ -132,7 +133,7 @@ pub trait SessionStore: 'static {
 /// A store resolved from the application's services.
 impl<S: SessionStore + ?Sized> SessionStore for ServiceRef<S> {
     #[inline]
-    async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>, Error> {
+    async fn read(&self, id: &str, lifetime: SignedDuration) -> Result<Option<String>, Error> {
         S::read(self, id, lifetime).await
     }
 
@@ -141,7 +142,7 @@ impl<S: SessionStore + ?Sized> SessionStore for ServiceRef<S> {
         &self,
         id: &str,
         payload: String,
-        lifetime: Duration,
+        lifetime: SignedDuration,
         identity: &Identity,
         write: Write,
     ) -> Result<(), Error> {
@@ -159,7 +160,7 @@ impl<S: SessionStore + ?Sized> SessionStore for ServiceRef<S> {
     }
 
     #[inline]
-    async fn collect_garbage(&self, lifetime: Duration) -> Result<(), Error> {
+    async fn collect_garbage(&self, lifetime: SignedDuration) -> Result<(), Error> {
         S::collect_garbage(self, lifetime).await
     }
 }
@@ -199,21 +200,21 @@ impl Identity {
 
 /// A [`SessionStore`] behind a pointer, with boxed futures.
 pub(crate) trait ErasedStore {
-    fn read<'a>(&'a self, id: &'a str, lifetime: Duration) -> LocalFuture<'a, Result<Option<String>, Error>>;
+    fn read<'a>(&'a self, id: &'a str, lifetime: SignedDuration) -> LocalFuture<'a, Result<Option<String>, Error>>;
     fn write<'a>(
         &'a self,
         id: &'a str,
         payload: String,
-        lifetime: Duration,
+        lifetime: SignedDuration,
         identity: &'a Identity,
         write: Write,
     ) -> LocalFuture<'a, Result<(), Error>>;
     fn destroy<'a>(&'a self, id: &'a str) -> LocalFuture<'a, Result<(), Error>>;
-    fn collect_garbage(&self, lifetime: Duration) -> LocalFuture<'_, Result<(), Error>>;
+    fn collect_garbage(&self, lifetime: SignedDuration) -> LocalFuture<'_, Result<(), Error>>;
 }
 
 impl<S: SessionStore> ErasedStore for S {
-    fn read<'a>(&'a self, id: &'a str, lifetime: Duration) -> LocalFuture<'a, Result<Option<String>, Error>> {
+    fn read<'a>(&'a self, id: &'a str, lifetime: SignedDuration) -> LocalFuture<'a, Result<Option<String>, Error>> {
         Box::pin(SessionStore::read(self, id, lifetime))
     }
 
@@ -221,7 +222,7 @@ impl<S: SessionStore> ErasedStore for S {
         &'a self,
         id: &'a str,
         payload: String,
-        lifetime: Duration,
+        lifetime: SignedDuration,
         identity: &'a Identity,
         write: Write,
     ) -> LocalFuture<'a, Result<(), Error>> {
@@ -232,7 +233,7 @@ impl<S: SessionStore> ErasedStore for S {
         Box::pin(SessionStore::destroy(self, id))
     }
 
-    fn collect_garbage(&self, lifetime: Duration) -> LocalFuture<'_, Result<(), Error>> {
+    fn collect_garbage(&self, lifetime: SignedDuration) -> LocalFuture<'_, Result<(), Error>> {
         Box::pin(SessionStore::collect_garbage(self, lifetime))
     }
 }
@@ -251,7 +252,7 @@ impl FileStore {
 }
 
 impl SessionStore for FileStore {
-    async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>, Error> {
+    async fn read(&self, id: &str, lifetime: SignedDuration) -> Result<Option<String>, Error> {
         let path = self.directory.join(id);
         let Ok(metadata) = karmaio::fs::metadata(&path).await else {
             return Ok(None);
@@ -270,7 +271,7 @@ impl SessionStore for FileStore {
         &self,
         id: &str,
         payload: String,
-        _lifetime: Duration,
+        _lifetime: SignedDuration,
         _identity: &Identity,
         write: Write,
     ) -> Result<(), Error> {
@@ -305,7 +306,7 @@ impl SessionStore for FileStore {
         }
     }
 
-    async fn collect_garbage(&self, lifetime: Duration) -> Result<(), Error> {
+    async fn collect_garbage(&self, lifetime: SignedDuration) -> Result<(), Error> {
         let Ok(mut entries) = karmaio::fs::read_dir(&self.directory).await else {
             return Ok(());
         };
@@ -338,8 +339,8 @@ async fn exists(path: &std::path::Path) -> Result<bool, io::Error> {
     }
 }
 
-fn is_expired(modified: SystemTime, lifetime: Duration) -> bool {
-    SystemTime::now().duration_since(modified).unwrap_or_default() > lifetime
+fn is_expired(modified: SystemTime, lifetime: SignedDuration) -> bool {
+    SystemTime::now().duration_since(modified).unwrap_or_default() > crate::support::duration::to_std(lifetime)
 }
 
 /// Keeps sessions in the process's memory. This is the `memory` driver, for tests.
@@ -376,7 +377,7 @@ impl MemoryStore {
 }
 
 impl SessionStore for MemoryStore {
-    async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>, Error> {
+    async fn read(&self, id: &str, lifetime: SignedDuration) -> Result<Option<String>, Error> {
         Ok(self
             .sessions()
             .get(id)
@@ -388,7 +389,7 @@ impl SessionStore for MemoryStore {
         &self,
         id: &str,
         payload: String,
-        _lifetime: Duration,
+        _lifetime: SignedDuration,
         identity: &Identity,
         write: Write,
     ) -> Result<(), Error> {
@@ -418,7 +419,7 @@ impl SessionStore for MemoryStore {
         Ok(())
     }
 
-    async fn collect_garbage(&self, lifetime: Duration) -> Result<(), Error> {
+    async fn collect_garbage(&self, lifetime: SignedDuration) -> Result<(), Error> {
         self.sessions().retain(|_, stored| !is_expired(stored.written, lifetime));
         Ok(())
     }

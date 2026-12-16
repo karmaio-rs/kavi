@@ -153,7 +153,7 @@ impl SessionBackend {
                 let payload = CookiePayload {
                     id: saved.id,
                     data: saved.values,
-                    expires: now().saturating_add(config.lifetime.as_secs()),
+                    expires: now().saturating_add(u64::try_from(config.lifetime.as_secs()).unwrap_or(0)),
                 };
                 let value = encrypter.seal(config.cookie.as_bytes(), &serde_json::to_vec(&payload)?)?;
                 let size = config.cookie.len() + 1 + value.len();

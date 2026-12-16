@@ -77,9 +77,9 @@ impl Cookie {
 
     /// Keeps the cookie for `lifetime`, such as `30.days()`, by setting its `Max-Age`.
     ///
-    /// Accepts a jiff [`Span`](jiff::Span), a [`SignedDuration`](jiff::SignedDuration),
-    /// or a [`std::time::Duration`]. Calendar units count from now in UTC. A
-    /// negative lifetime expires the cookie at once.
+    /// Accepts a jiff [`Span`](jiff::Span) or
+    /// [`SignedDuration`](jiff::SignedDuration). Calendar units count from now
+    /// in UTC. A negative lifetime expires the cookie at once.
     pub fn max_age(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
         let now = Timestamp::now().to_zoned(TimeZone::UTC);
         let lifetime = now.checked_add(lifetime).map_or(FOREVER, |until| {

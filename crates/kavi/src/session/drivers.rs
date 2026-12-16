@@ -57,17 +57,17 @@ impl SessionBackend {
 /// built-in driver.
 ///
 /// ```rust
-/// use std::time::Duration;
+/// use jiff::SignedDuration;
 /// use kavi::{Error, services::Registrar, session::{Identity, SessionStore, Write}};
 ///
 /// pub struct MemcachedStore;
 ///
 /// impl SessionStore for MemcachedStore {
-///     async fn read(&self, _id: &str, _lifetime: Duration) -> Result<Option<String>, Error> {
+///     async fn read(&self, _id: &str, _lifetime: SignedDuration) -> Result<Option<String>, Error> {
 ///         # Ok(None)
 ///         // ...
 ///     }
-///     # async fn write(&self, _: &str, _: String, _: Duration, _: &Identity, _: Write) -> Result<(), Error> { Ok(()) }
+///     # async fn write(&self, _: &str, _: String, _: SignedDuration, _: &Identity, _: Write) -> Result<(), Error> { Ok(()) }
 ///     # async fn destroy(&self, _: &str) -> Result<(), Error> { Ok(()) }
 ///     // `write` and `destroy`...
 /// }

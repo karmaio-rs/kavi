@@ -8,12 +8,12 @@ use crate::dispatch::{IntoMiddleware, Middleware, MiddlewareFactory, defer_middl
 /// Start from Kavi's recommended stack, then adjust it by type:
 ///
 /// ```rust
-/// use std::time::Duration;
+/// use jiff::SignedDuration;
 /// use kavi::{Application, http::middleware::{DefaultsOptions, defaults, method_override, request_timeout}};
 ///
 /// let configuration = Application::configure().with_middleware(|stack, _config| {
 ///     stack.push(defaults(DefaultsOptions::new()));
-///     stack.replace(request_timeout(Duration::from_secs(10)))?;
+///     stack.replace(request_timeout(SignedDuration::from_secs(10)))?;
 ///     stack.remove::<method_override>()?;
 ///     Ok(())
 /// });

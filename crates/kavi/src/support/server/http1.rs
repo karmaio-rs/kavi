@@ -47,8 +47,9 @@ impl Http1Server {
     /// it expires the connection closes cleanly. Once a request starts, the
     /// protocol's `head_timeout` applies instead, and an expired head wait is
     /// answered with 408. Defaults to 60 seconds; `None` disables it.
-    pub fn idle_timeout(&mut self, timeout: Option<std::time::Duration>) -> &mut Self {
-        self.protocol.idle_timeout(timeout);
+    pub fn idle_timeout(&mut self, timeout: Option<jiff::SignedDuration>) -> &mut Self {
+        self.protocol
+            .idle_timeout(timeout.map(crate::support::duration::to_std));
         self
     }
 

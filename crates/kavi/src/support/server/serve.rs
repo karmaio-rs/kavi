@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::SignedDuration;
 use karmaio::{
     net::tcp::{TcpListener, TcpStream},
     runtime::{CancellationSource, is_operation_canceled},
@@ -73,8 +74,8 @@ impl<F> Serve<F> {
     ///
     /// Zero requests immediate cancellation. At the deadline, retained transport
     /// I/O must still settle, so this is not a hard bound on shutdown duration.
-    pub fn grace_period(mut self, grace: Duration) -> Self {
-        self.grace = grace;
+    pub fn grace_period(mut self, grace: SignedDuration) -> Self {
+        self.grace = crate::support::duration::to_std(grace);
         self
     }
 

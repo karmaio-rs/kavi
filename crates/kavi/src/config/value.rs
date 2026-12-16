@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+use jiff::SignedDuration;
+
 use crate::http::Uri;
 
 /// Parses one environment variable's text into a configuration value.
@@ -111,10 +113,12 @@ impl FromEnv for bool {
 
 /// Accepts one or more `<integer><unit>` parts, such as `10s`, `250ms`, or `1h30m`.
 ///
-/// The units are `ns`, `us`, `ms`, `s`, `m`, `h`, and `d`. A bare `0` is zero.
-impl FromEnv for Duration {
+/// The units are `ns`, `us`, `ms`, `s`, `m`, `h`, and `d`, where a day is 24
+/// hours. A bare `0` is zero. Durations are never negative.
+impl FromEnv for SignedDuration {
     fn from_env(value: &str) -> Result<Self, ValueError> {
         parse_duration(value.trim())
+            .and_then(|duration| SignedDuration::try_from(duration).ok())
             .ok_or_else(|| ValueError::expected("a duration such as `10s`, `250ms`, or `1h30m`"))
     }
 }

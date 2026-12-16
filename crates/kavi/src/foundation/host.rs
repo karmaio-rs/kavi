@@ -2,6 +2,7 @@
 
 use std::{any::Any, fmt, rc::Rc, sync::Arc, time::Duration};
 
+use jiff::SignedDuration;
 use karmaio::sync::shared::watch;
 
 use crate::{
@@ -156,8 +157,8 @@ impl Stop {
     ///
     /// This is `APP_SHUTDOWN_TIMEOUT`, 20 seconds by default.
     #[inline]
-    pub fn grace(&self) -> Duration {
-        self.grace
+    pub fn grace(&self) -> SignedDuration {
+        SignedDuration::try_from(self.grace).unwrap_or(SignedDuration::MAX)
     }
 }
 

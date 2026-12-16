@@ -4,10 +4,10 @@ use std::{
     fmt,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use http::Uri;
+use jiff::SignedDuration;
 
 use super::{FieldSpec, FromEnv, Loader, Section, ValueError};
 
@@ -48,7 +48,7 @@ pub struct AppConfig {
     /// available core.
     pub workers: Option<NonZeroUsize>,
     /// How long hosts may finish in-flight work after a stop signal.
-    pub shutdown_timeout: Duration,
+    pub shutdown_timeout: SignedDuration,
     /// The key that encrypts the session and other values, written as
     /// `base64:` followed by 32 base64-encoded bytes.
     pub key: Option<AppKey>,
@@ -98,7 +98,7 @@ impl Section for AppConfig {
         let url = loader.field::<Uri>(FieldSpec::new("APP_URL").default("http://localhost:8000"));
         let base_path = loader.field::<Option<PathBuf>>(FieldSpec::new("APP_BASE_PATH"));
         let workers = loader.field::<Option<NonZeroUsize>>(FieldSpec::new("APP_WORKERS"));
-        let shutdown_timeout = loader.field::<Duration>(FieldSpec::new("APP_SHUTDOWN_TIMEOUT").default("20s"));
+        let shutdown_timeout = loader.field::<SignedDuration>(FieldSpec::new("APP_SHUTDOWN_TIMEOUT").default("20s"));
         let key = loader.field::<Option<AppKey>>(FieldSpec::new("APP_KEY"));
         let previous_keys = loader.field::<Vec<AppKey>>(FieldSpec::new("APP_PREVIOUS_KEYS").default(""));
         let url = url.filter(|url| {

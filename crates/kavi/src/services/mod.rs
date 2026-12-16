@@ -9,7 +9,6 @@
 //! Declare a factory with an attribute that names its lifetime:
 //!
 //! ```rust
-//! use std::time::Duration;
 //! use kavi::{Error, config::Section};
 //!
 //! #[derive(Section)]

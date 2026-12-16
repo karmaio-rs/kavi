@@ -1,4 +1,6 @@
-use std::{net::Ipv6Addr, time::Duration};
+use std::net::Ipv6Addr;
+
+use jiff::SignedDuration;
 
 use crate::{
     Error,
@@ -55,7 +57,7 @@ pub struct CorsOptionsBuilder {
     headers: Vec<HeaderName>,
     exposed: Vec<HeaderName>,
     credentials: bool,
-    max_age: Option<Duration>,
+    max_age: Option<SignedDuration>,
 }
 
 /// Invalid CORS configuration, rejected before accepting requests.
@@ -202,9 +204,10 @@ impl CorsOptionsBuilder {
     }
 
     /// Sets preflight cache lifetime in whole seconds, truncating fractions.
+    /// A negative lifetime counts as zero.
     ///
     /// Browsers may impose their own shorter upper bound.
-    pub fn max_age(mut self, duration: Duration) -> Self {
+    pub fn max_age(mut self, duration: SignedDuration) -> Self {
         self.max_age = Some(duration);
         self
     }
@@ -257,7 +260,9 @@ impl CorsOptionsBuilder {
             methods: self.methods,
             headers: self.headers,
             credentials: self.credentials,
-            max_age: self.max_age.map(|duration| HeaderValue::from(duration.as_secs())),
+            max_age: self
+                .max_age
+                .map(|duration| HeaderValue::from(duration.as_secs().max(0))),
         })
     }
 }

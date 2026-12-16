@@ -1,4 +1,4 @@
-use std::time::Duration;
+use jiff::SignedDuration;
 
 use crate::dispatch::MiddlewareGroup;
 
@@ -15,7 +15,7 @@ pub struct DefaultsOptions {
     proxies: Option<ProxyOptions>,
     hosts: HostsOptions,
     body_limit: usize,
-    timeout: Duration,
+    timeout: SignedDuration,
 }
 
 impl Default for DefaultsOptions {
@@ -24,7 +24,7 @@ impl Default for DefaultsOptions {
             proxies: None,
             hosts: HostsOptions::app_url(),
             body_limit: DEFAULT_BODY_LIMIT,
-            timeout: Duration::from_secs(30),
+            timeout: SignedDuration::from_secs(30),
         }
     }
 }
@@ -62,7 +62,7 @@ impl DefaultsOptions {
     }
 
     /// Sets the default request timeout, which routes may replace.
-    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+    pub fn request_timeout(mut self, timeout: SignedDuration) -> Self {
         self.timeout = timeout;
         self
     }

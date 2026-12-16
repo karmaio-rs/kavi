@@ -1,6 +1,8 @@
 //! The `session` config section.
 
-use std::{fmt, path::PathBuf, time::Duration};
+use std::{fmt, path::PathBuf};
+
+use jiff::SignedDuration;
 
 use crate::{
     config::{AppConfig, FieldSpec, FromEnv, Loader, Section, ValueError},
@@ -46,7 +48,7 @@ pub struct SessionConfig {
     pub driver: SessionDriver,
     /// How long an idle session lasts. `SESSION_LIFETIME` is in minutes, or a
     /// duration with a unit, such as `2h`.
-    pub lifetime: Duration,
+    pub lifetime: SignedDuration,
     /// Whether the session ends when the browser closes.
     pub expire_on_close: bool,
     /// Whether stores other than the cookie encrypt the session's data. The
@@ -201,7 +203,7 @@ impl Lottery {
 }
 
 /// `SESSION_LIFETIME`: whole minutes, or a duration with a unit.
-struct Lifetime(Duration);
+struct Lifetime(SignedDuration);
 
 impl FromEnv for Lifetime {
     fn from_env(value: &str) -> Result<Self, ValueError> {
@@ -209,9 +211,10 @@ impl FromEnv for Lifetime {
         match value.parse::<u64>() {
             Ok(minutes) => minutes
                 .checked_mul(60)
-                .map(|seconds| Self(Duration::from_secs(seconds)))
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .map(|seconds| Self(SignedDuration::from_secs(seconds)))
                 .ok_or_else(|| ValueError::new("the lifetime is too long")),
-            Err(_) => Duration::from_env(value)
+            Err(_) => SignedDuration::from_env(value)
                 .map(Self)
                 .map_err(|_| ValueError::expected("minutes, such as `120`, or a duration such as `2h`")),
         }

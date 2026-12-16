@@ -1,8 +1,6 @@
-use std::{
-    pin::pin,
-    time::{Duration, Instant},
-};
+use std::{pin::pin, time::Instant};
 
+use jiff::SignedDuration;
 use karmaio::runtime::{CancellationSource, FutureExt};
 
 use crate::{
@@ -34,10 +32,15 @@ pub struct RequestTimedOut;
 /// before cleanup completes.
 ///
 /// The timeout is exclusive: the one closest to the route wins, so a route can
-/// extend the application's. A downstream failure keeps its own error.
+/// extend the application's. A downstream failure keeps its own error. A
+/// negative timeout expires at once.
 #[crate::dispatch::middleware(exclusive, crate = "crate")]
-pub async fn request_timeout(request: &mut Request, next: Next<'_>, timeout: &Duration) -> Result<Response, Error> {
-    let Some(deadline) = Instant::now().checked_add(*timeout) else {
+pub async fn request_timeout(
+    request: &mut Request,
+    next: Next<'_>,
+    timeout: &SignedDuration,
+) -> Result<Response, Error> {
+    let Some(deadline) = Instant::now().checked_add(crate::support::duration::to_std(*timeout)) else {
         return Err(Error::internal(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "unrepresentable request timeout",

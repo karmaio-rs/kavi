@@ -1,4 +1,6 @@
-use std::{fmt::Write as _, time::Duration};
+use std::fmt::Write as _;
+
+use jiff::SignedDuration;
 
 use crate::{
     dispatch::Next,
@@ -15,10 +17,10 @@ const ETAG_LIMIT: usize = 1024 * 1024;
 /// The `Cache-Control` policy and validators [`cache_headers`] applies.
 ///
 /// ```rust
-/// use std::time::Duration;
+/// use jiff::SignedDuration;
 /// use kavi::http::middleware::CacheOptions;
 ///
-/// let options = CacheOptions::new().public().max_age(Duration::from_secs(300)).etag();
+/// let options = CacheOptions::new().public().max_age(SignedDuration::from_secs(300)).etag();
 /// ```
 #[derive(Clone, Copy, Debug, Default)]
 #[must_use = "cache options do nothing unless they're passed to `cache_headers`"]
@@ -28,8 +30,8 @@ pub struct CacheOptions {
     no_store: bool,
     must_revalidate: bool,
     immutable: bool,
-    max_age: Option<Duration>,
-    s_maxage: Option<Duration>,
+    max_age: Option<SignedDuration>,
+    s_maxage: Option<SignedDuration>,
     etag: bool,
 }
 
@@ -92,14 +94,15 @@ impl CacheOptions {
         self
     }
 
-    /// Adds `max-age`, in whole seconds.
-    pub const fn max_age(mut self, age: Duration) -> Self {
+    /// Adds `max-age`, in whole seconds. A negative age counts as zero.
+    pub const fn max_age(mut self, age: SignedDuration) -> Self {
         self.max_age = Some(age);
         self
     }
 
-    /// Adds `s-maxage`, the shared caches' lifetime, in whole seconds.
-    pub const fn s_maxage(mut self, age: Duration) -> Self {
+    /// Adds `s-maxage`, the shared caches' lifetime, in whole seconds. A
+    /// negative age counts as zero.
+    pub const fn s_maxage(mut self, age: SignedDuration) -> Self {
         self.s_maxage = Some(age);
         self
     }
@@ -135,10 +138,10 @@ impl CacheOptions {
             }
         }
         if let Some(age) = self.max_age {
-            push(&format!("max-age={}", age.as_secs()));
+            push(&format!("max-age={}", age.as_secs().max(0)));
         }
         if let Some(age) = self.s_maxage {
-            push(&format!("s-maxage={}", age.as_secs()));
+            push(&format!("s-maxage={}", age.as_secs().max(0)));
         }
         if self.immutable {
             push("immutable");
@@ -151,7 +154,7 @@ impl CacheOptions {
 /// optionally tags them for revalidation.
 ///
 /// ```rust
-/// use std::time::Duration;
+/// use jiff::SignedDuration;
 /// use kavi::{controller, http::{Request, middleware::{CacheOptions, cache_headers}}, routing::Router};
 ///
 /// #[controller]
@@ -160,7 +163,7 @@ impl CacheOptions {
 /// fn routes(route: &mut Router) {
 ///     route
 ///         .get("/pricing", pricing)
-///         .middleware(cache_headers(CacheOptions::new().public().max_age(Duration::from_secs(300)).etag()));
+///         .middleware(cache_headers(CacheOptions::new().public().max_age(SignedDuration::from_secs(300)).etag()));
 /// }
 /// ```
 ///

@@ -180,7 +180,7 @@ impl Host for Http {
             0 => usize::MAX,
             total => total.div_ceil(workers),
         };
-        tracing::info!("Listening on http://{address}");
+        tracing::info!(target: "kavi::server", "Listening on http://{address}");
         Ok(HttpProcess {
             listener,
             address,
@@ -208,7 +208,7 @@ impl Host for Http {
             .grace_period(stop.grace())
             .on_connection(|completion: Completion<ConnectionResult>| {
                 if let Err(error) = &completion.result {
-                    tracing::debug!("A connection ended with an error: {error}");
+                    tracing::debug!(target: "kavi::server", "A connection ended with an error: {error}");
                 }
             })
             .run_until(async {

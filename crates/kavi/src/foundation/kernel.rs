@@ -1,7 +1,8 @@
 //! The process kernel: [`Configuration::run`] and the worker threads it supervises.
 //!
 //! `run` owns the process. In order, it reads the environment (the process
-//! environment over `.env`), installs logging, reads the command line,
+//! environment over `.env`), loads the configuration, installs logging, reads
+//! the command line,
 //! prepares the application on the main thread, prepares each host, starts
 //! the workers, and waits until every worker has built its application before
 //! any host starts serving. It then runs every host on every worker until
@@ -67,10 +68,10 @@ impl Configuration {
     /// and then the process's shared services shut down. A second signal exits
     /// at once.
     ///
-    /// `run` installs a `tracing` subscriber writing to standard error at
-    /// `LOG_LEVEL` (`info` by default, in `EnvFilter` syntax), unless the
-    /// process already installed one. Startup failures are printed and exit
-    /// with status 1.
+    /// `run` loads the configuration, then installs logging from the
+    /// [`crate::logging::Logging`] section, unless the process already
+    /// installed a `tracing` subscriber, and flushes it before returning.
+    /// Startup failures are printed and exit with status 1.
     #[must_use = "return the exit code from `main`"]
     pub fn run(self) -> ExitCode {
         self.run_with(std::env::args_os().skip(1))
@@ -79,11 +80,15 @@ impl Configuration {
     /// Runs with explicit command-line arguments, excluding the program name.
     #[must_use = "return the exit code from `main`"]
     pub fn run_with(mut self, arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-        let level = match self.resolve_environment() {
-            Ok(environment) => environment.get("LOG_LEVEL").unwrap_or("info").to_owned(),
+        let config = match self.load_config() {
+            Ok(config) => config,
             Err(error) => return fail(&error),
         };
-        install_logging(&level);
+        // Held until the process's work is done, so the channels flush last.
+        let _logging = match self.install_logging(&config) {
+            Ok(guard) => guard,
+            Err(error) => return fail(&Error::internal(error)),
+        };
 
         match parse(arguments) {
             Ok(Command::Serve) => serve(self),
@@ -120,19 +125,6 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
         None => Ok(command),
         Some(extra) => Err(format!("unexpected argument `{}`", extra.to_string_lossy())),
     }
-}
-
-/// Installs the default subscriber, keeping one the process already installed.
-fn install_logging(level: &str) {
-    let filter = tracing_subscriber::EnvFilter::try_new(level).unwrap_or_else(|error| {
-        eprintln!("warning: `LOG_LEVEL={level}` is invalid ({error}); logging at `info`");
-        tracing_subscriber::EnvFilter::new("info")
-    });
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(io::IsTerminal::is_terminal(&io::stderr()))
-        .with_writer(io::stderr)
-        .try_init();
 }
 
 /// Prints a startup failure with its causes and returns the failure status.
@@ -211,7 +203,7 @@ fn serve(configuration: Configuration) -> ExitCode {
         grace: crate::support::duration::to_std(app.shutdown_timeout),
         count,
     };
-    tracing::info!(workers = count, environment = %app.env, "Starting {}", app.name);
+    tracing::info!(target: "kavi::kernel", workers = count, environment = %app.env, "Starting {}", app.name);
 
     let mut threads = Vec::with_capacity(count - 1);
     let mut failed = false;
@@ -248,7 +240,7 @@ fn serve(configuration: Configuration) -> ExitCode {
     if failed {
         ExitCode::FAILURE
     } else {
-        tracing::info!("Stopped");
+        tracing::info!(target: "kavi::kernel", "Stopped");
         ExitCode::SUCCESS
     }
 }
@@ -380,7 +372,7 @@ async fn supervise(count: usize, phase: &watch::Sender<Phase>, inbox: &mut Unbou
     let mut signals = match Signals::new() {
         Ok(signals) => Some(signals),
         Err(error) => {
-            tracing::warn!("stop signals can't be observed: {error}");
+            tracing::warn!(target: "kavi::kernel", "stop signals can't be observed: {error}");
             None
         }
     };
@@ -401,7 +393,7 @@ async fn supervise(count: usize, phase: &watch::Sender<Phase>, inbox: &mut Unbou
                 built += 1;
                 if built == count && *phase.borrow() == Phase::Building {
                     phase.send_replace(Phase::Running);
-                    tracing::info!("Ready: every worker built its application");
+                    tracing::info!(target: "kavi::kernel", "Ready: every worker built its application");
                 }
             }
             Event::Report(Some(Report::BuildFailed { worker, message })) => {
@@ -412,7 +404,7 @@ async fn supervise(count: usize, phase: &watch::Sender<Phase>, inbox: &mut Unbou
             }
             Event::Report(Some(Report::HostFailed { worker, host, message })) => {
                 failed = true;
-                tracing::error!(worker, host, "The host failed: {message}");
+                tracing::error!(target: "kavi::kernel", worker, host, "The host failed: {message}");
                 phase.send_replace(Phase::Stopping);
             }
             Event::Report(Some(Report::Finished)) => finished += 1,
@@ -422,7 +414,7 @@ async fn supervise(count: usize, phase: &watch::Sender<Phase>, inbox: &mut Unbou
                     eprintln!("Stopping now, without waiting for work in progress.");
                     std::process::exit(130);
                 }
-                tracing::info!("Stopping; press Ctrl+C again to stop at once");
+                tracing::info!(target: "kavi::kernel", "Stopping; press Ctrl+C again to stop at once");
                 phase.send_replace(Phase::Stopping);
             }
         }

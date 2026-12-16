@@ -1,6 +1,11 @@
 use std::any::type_name;
 
-use crate::{Error, config::Sections, routing::Router};
+use crate::{
+    Error,
+    config::{Config, Sections},
+    logging::LogLayers,
+    routing::Router,
+};
 
 use super::{Registrar, Services, value::LocalFuture};
 
@@ -55,6 +60,16 @@ pub trait Provider: Send + Sync + 'static {
         let _ = services;
     }
 
+    /// Adds log layers, such as an error tracker's, alongside the configured channels.
+    ///
+    /// It runs once per process, when [`crate::foundation::Configuration::run`]
+    /// installs logging, after config loads and before anything is
+    /// registered. Applications embedding Kavi without `run` install their own
+    /// subscriber, and this hook doesn't run.
+    fn logging(&self, logging: &mut LogLayers, config: &Config) {
+        let _ = (logging, config);
+    }
+
     /// Adds this provider's routes to a worker's router, before the
     /// application's route files. A package's fallback is replaced by an
     /// application fallback for the same domain and prefix.
@@ -81,6 +96,7 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn config(&self, sections: &mut Sections);
     fn register(&self, services: &mut Registrar<'_>);
+    fn logging(&self, logging: &mut LogLayers, config: &Config);
     fn routes(&self, router: &mut Router) -> Result<(), Error>;
     fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
 }
@@ -99,6 +115,11 @@ impl<P: Provider> ErasedProvider for P {
     #[inline]
     fn register(&self, services: &mut Registrar<'_>) {
         Provider::register(self, services);
+    }
+
+    #[inline]
+    fn logging(&self, logging: &mut LogLayers, config: &Config) {
+        Provider::logging(self, logging, config);
     }
 
     #[inline]

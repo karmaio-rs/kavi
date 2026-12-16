@@ -321,7 +321,11 @@ impl Services {
         self.owned_with::<T>(key, Resolution::ROOT).await
     }
 
-    async fn owned_with<T: ?Sized + 'static>(&self, key: usize, resolution: Resolution<'_>) -> Result<ServiceRef<T>, Error> {
+    async fn owned_with<T: ?Sized + 'static>(
+        &self,
+        key: usize,
+        resolution: Resolution<'_>,
+    ) -> Result<ServiceRef<T>, Error> {
         let exposure = self.exposure(self.table.keys[key].binding, resolution).await?;
         let found = match &exposure {
             Exposure::Borrowed(exposed) => exposed.get(TypeId::of::<T>()).and_then(ServiceRef::from_exposure),

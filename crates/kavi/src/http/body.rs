@@ -27,7 +27,12 @@ use std::{
 use karmaio::{runtime::CancellationSource, sync::shared::Notify};
 use vakya::body::{BoxBody, FileBody, Incoming};
 
-use crate::context::{self, Context};
+use tracing::Instrument;
+
+use crate::{
+    context::{self, Context},
+    logging::RequestLine,
+};
 
 mod stream;
 
@@ -75,6 +80,9 @@ pub struct Body {
     context: Option<Rc<Context>>,
     // Values dropped with the body, such as a file to delete once sent.
     retained: Vec<Box<dyn Any>>,
+    // The request's summary line, written once the body has been sent whole,
+    // or with a `499` if the body is dropped first.
+    line: Option<(RequestLine, u16)>,
 }
 
 enum BodyKind {
@@ -95,6 +103,7 @@ impl Body {
             dispatch_scopes: Vec::new(),
             context: None,
             retained: Vec::new(),
+            line: None,
         }
     }
 
@@ -239,8 +248,27 @@ impl Body {
     /// the empty body is dropped after transmission.
     pub(crate) fn clear(&mut self) {
         let retained = std::mem::take(&mut self.retained);
+        let line = self.line.take();
         *self = Self::empty();
         self.retained = retained;
+        self.line = line;
+    }
+
+    /// Writes the request's summary line with `status` once the body has been sent whole.
+    pub(crate) fn attach_line(&mut self, mut line: RequestLine, status: u16) {
+        if self.is_end_stream() {
+            line.sent(status);
+        } else {
+            self.line = Some((line, status));
+        }
+    }
+
+    /// Writes the request's line, if the body has one, as sent whole.
+    fn sent(&mut self) {
+        if let Some((mut line, status)) = self.line.take() {
+            line.set_bytes(self.consumed);
+            line.sent(status);
+        }
     }
 
     /// Returns the whole payload when it is already in memory and unread.
@@ -354,10 +382,11 @@ impl Body {
         self.inner = BodyKind::Empty;
     }
 
-    /// Marks the body as ended and releases its request context.
+    /// Marks the body as ended, releases its request context, and writes its line.
     fn finish(&mut self) {
         self.done = true;
         self.context = None;
+        self.sent();
     }
 }
 
@@ -384,12 +413,19 @@ impl HttpBody for Body {
         if self.done {
             return Ok(None);
         }
+        let span = self
+            .line
+            .as_ref()
+            .and_then(|(line, _)| line.span())
+            .unwrap_or_else(tracing::Span::none);
         let result = match &self.context {
             Some(context) => {
                 let context = Rc::clone(context);
-                context::within(&context, read_frame(&mut self.inner)).await
+                context::within(&context, read_frame(&mut self.inner))
+                    .instrument(span)
+                    .await
             }
-            None => read_frame(&mut self.inner).await,
+            None => read_frame(&mut self.inner).instrument(span).await,
         };
         let frame = match result {
             Ok(Some(frame)) => frame,
@@ -408,7 +444,12 @@ impl HttpBody for Body {
                 .checked_add(data.len() as u64)
                 .filter(|total| self.limit.is_none_or(|limit| *total <= limit as u64))
             {
-                Some(total) => self.consumed = total,
+                Some(total) => {
+                    self.consumed = total;
+                    if let Some((line, _)) = &mut self.line {
+                        line.set_bytes(total);
+                    }
+                }
                 None => {
                     if let Ok(data) = frame.into_data() {
                         self.recycle(data);
@@ -421,6 +462,9 @@ impl HttpBody for Body {
                     return Err(error);
                 }
             }
+        }
+        if self.is_end_stream() {
+            self.finish();
         }
         Ok(Some(frame))
     }

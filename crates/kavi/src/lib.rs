@@ -58,8 +58,10 @@ pub mod context;
 #[cfg(feature = "crypt")]
 pub mod crypt;
 pub mod dispatch;
+pub mod errors;
 pub mod foundation;
 pub mod http;
+pub mod logging;
 pub mod prelude;
 pub mod routing;
 pub mod services;

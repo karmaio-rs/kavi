@@ -23,3 +23,4 @@ pub use service::{ConnectionBody, ConnectionService};
 pub use stack::{MiddlewareStack, StackError};
 
 pub(crate) use handler::Errors;
+pub(crate) use handler::panics::install_hook as install_panic_hook;

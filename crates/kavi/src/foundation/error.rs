@@ -57,6 +57,8 @@ pub struct Error {
     /// Developer-facing descriptions, oldest first.
     context: Vec<Box<str>>,
     location: Option<&'static Location<'static>>,
+    /// The source's type name, for reports.
+    source_type: Option<&'static str>,
 }
 
 /// How an error's status was determined.
@@ -88,7 +90,16 @@ impl Error {
             headers: Box::default(),
             context: Vec::new(),
             location: Some(Location::caller()),
+            source_type: None,
         }
+    }
+
+    /// Wraps a typed source, remembering its type name for reports.
+    #[track_caller]
+    fn sourced<E: StdError + 'static>(status: Status, message: Option<Box<str>>, source: E) -> Self {
+        let mut error = Self::new(status, message, Some(Rc::new(source)));
+        error.source_type = Some(std::any::type_name::<E>());
+        error
     }
 
     /// Creates an intentional HTTP failure without an underlying source.
@@ -124,18 +135,14 @@ impl Error {
     #[inline]
     #[track_caller]
     pub fn with_status<E: StdError + 'static>(status: StatusCode, source: E) -> Self {
-        Self::new(Status::Given(status), None, Some(Rc::new(source)))
+        Self::sourced(Status::Given(status), None, source)
     }
 
     /// Retains a typed source and a client-facing message.
     #[inline]
     #[track_caller]
     pub fn with_message<E: StdError + 'static>(status: StatusCode, message: impl Into<String>, source: E) -> Self {
-        Self::new(
-            Status::Given(status),
-            Some(message.into().into_boxed_str()),
-            Some(Rc::new(source)),
-        )
+        Self::sourced(Status::Given(status), Some(message.into().into_boxed_str()), source)
     }
 
     /// Creates a `404 Not Found` failure.
@@ -269,6 +276,14 @@ impl Error {
     #[inline]
     pub fn location(&self) -> Option<&'static Location<'static>> {
         self.location
+    }
+
+    /// Returns the type name of the wrapped source, such as `std::io::error::Error`.
+    ///
+    /// It is `None` for a failure built without a source.
+    #[inline]
+    pub fn source_type(&self) -> Option<&'static str> {
+        self.source_type
     }
 
     /// Returns the immediately wrapped source.
@@ -411,7 +426,7 @@ impl<E: StdError + 'static> From<E> for Error {
     #[track_caller]
     fn from(source: E) -> Self {
         let status = framework_status(&source).map_or(Status::Unresolved, Status::Inferred);
-        Self::new(status, None, Some(Rc::new(source)))
+        Self::sourced(status, None, source)
     }
 }
 

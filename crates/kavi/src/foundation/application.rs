@@ -10,6 +10,7 @@ use std::{
 };
 
 use jiff::SignedDuration;
+use tracing::Instrument;
 
 use crate::{
     Error, PanicError,
@@ -17,11 +18,12 @@ use crate::{
     dispatch::{DispatchFuture, ErasedController, ErasedMiddleware, Next, Terminal},
     http::{
         Body, HeaderValue, MetadataError, Method, Request, RequestContext, RequestExt, RequestMetadata, Response,
-        StatusCode,
+        StatusCode, Uri,
         body::{HttpBody, SizeHint, TrailerHint},
         header,
         response::complete,
     },
+    logging::RequestLine,
     routing::{RecognitionError, Recognized, RoutingTable},
     services::Services,
 };
@@ -58,6 +60,8 @@ pub(crate) struct AppParts {
     pub(crate) errors: Arc<Errors>,
     pub(crate) services: Rc<Services>,
     pub(crate) background: Background,
+    /// Whether request lines are logged at `debug` rather than `info`.
+    pub(crate) quiet_requests: bool,
 }
 
 /// Representation hints retained for encoding a payload-free HEAD response.
@@ -170,12 +174,25 @@ impl Application {
             request.method().clone(),
             request.original_uri().clone(),
             request.origin(),
+            request.ip(),
+        );
+        let span = crate::logging::span(
+            request.method(),
+            request.uri().path(),
+            info.origin().and_then(Uri::scheme_str),
         );
         let context = Context::new(Rc::clone(&self.parts), Some(info));
+        if !span.is_disabled() {
+            context.set_span(span.clone());
+        }
+        // Dropped with this future when the client leaves during dispatch.
+        let line = RequestLine::start(&context, self.parts.quiet_requests);
         if let Some(connection) = connection {
             context.set_connection(connection);
         }
-        let mut response = context::within(&context, self.run(&mut request, metadata, &context)).await;
+        let mut response = context::within(&context, self.run(&mut request, metadata, &context))
+            .instrument(span)
+            .await;
         response.body_mut().bind_context(&context);
         if head {
             let status = response.status();
@@ -208,6 +225,8 @@ impl Application {
             // stay alive until the head has been transmitted.
             response.body_mut().clear();
         }
+        let status = response.status().as_u16();
+        response.body_mut().attach_line(line, status);
         response
     }
 
@@ -285,10 +304,15 @@ impl Application {
 /// After a panic, the future is dropped and is never polled again.
 pub(crate) async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
     let mut future = pin!(future);
-    poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
-        Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
-        Ok(Poll::Pending) => Poll::Pending,
-        Err(payload) => Poll::Ready(Err(payload)),
+    poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            let _catching = super::handler::panics::Catching::enter();
+            future.as_mut().poll(cx)
+        })) {
+            Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
     })
     .await
 }

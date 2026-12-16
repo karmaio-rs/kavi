@@ -42,6 +42,12 @@ impl Drop for Entered {
     }
 }
 
+/// Runs `f` with `context` installed, restoring the previous context afterwards.
+pub(crate) fn sync<R>(context: &Rc<Context>, f: impl FnOnce() -> R) -> R {
+    let _entered = Entered::enter(context);
+    f()
+}
+
 /// Runs a future with `context` installed around each of its polls.
 ///
 /// A context installed by an inner call takes precedence while that call is

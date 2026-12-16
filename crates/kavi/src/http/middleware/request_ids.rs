@@ -26,7 +26,8 @@ impl RequestIdOptions {
 
 /// Establishes an X-Request-Id and propagates it onto the downstream response.
 ///
-/// [`RequestExt::id`](crate::http::RequestExt::id) returns the chosen ID.
+/// [`RequestExt::id`](crate::http::RequestExt::id) returns the chosen ID, and
+/// every log line the request writes carries it.
 /// Incoming IDs are replaced by default. Generated IDs combine process, time,
 /// and counter values; they are correlation labels, not security tokens. The
 /// chosen ID is kept locally across the downstream await. Register it on the
@@ -43,6 +44,9 @@ pub async fn request_id(request: &mut Request, next: Next<'_>, options: &Request
         request.headers_mut().insert("x-request-id", generate_id());
     }
     let id = request.headers()["x-request-id"].clone();
+    if let (Some(context), Ok(text)) = (crate::context::installed(), id.to_str()) {
+        context.set_request_id(text);
+    }
     request
         .extensions_mut()
         .insert(crate::http::request::RequestId(id.clone()));

@@ -182,6 +182,10 @@ impl Blueprint {
                 errors: Arc::clone(&inner.errors),
                 services: Rc::clone(services),
                 background: Background::default(),
+                quiet_requests: !inner
+                    .config
+                    .get::<crate::config::AppConfig>()
+                    .is_some_and(|app| app.env.is_local()),
             },
             middleware,
         ))

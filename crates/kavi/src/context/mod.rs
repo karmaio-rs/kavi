@@ -44,6 +44,7 @@ use std::{
     collections::HashMap,
     fmt,
     hash::Hash,
+    net::IpAddr,
     rc::Rc,
 };
 
@@ -57,7 +58,7 @@ use crate::{
 
 use memo::{Memo, MemoCell, MemoKey};
 
-pub(crate) use scope::{installed, within};
+pub(crate) use scope::{installed, sync, within};
 pub use values::Values;
 
 /// The state of one unit of work: a request, a boot hook, or a scope.
@@ -77,6 +78,11 @@ pub struct Context {
     values: RefCell<Values>,
     /// The connection controls that came with the request, until taken.
     connection: RefCell<Option<RequestContext>>,
+    /// The request's ID, once the `request_id` middleware chose it.
+    request_id: RefCell<Option<Rc<str>>>,
+    /// The request's `tracing` span, which stays disabled until a layer
+    /// wants it.
+    span: OnceCell<tracing::Span>,
 }
 
 /// A description of the request a context belongs to.
@@ -88,11 +94,25 @@ pub struct RequestInfo {
     method: Method,
     uri: Uri,
     origin: Option<Uri>,
+    ip: Option<IpAddr>,
 }
 
 impl RequestInfo {
-    pub(crate) fn new(method: Method, uri: Uri, origin: Option<Uri>) -> Self {
-        Self { method, uri, origin }
+    pub(crate) fn new(method: Method, uri: Uri, origin: Option<Uri>, ip: Option<IpAddr>) -> Self {
+        Self {
+            method,
+            uri,
+            origin,
+            ip,
+        }
+    }
+
+    /// Returns the client's IP address, honoring trusted proxies.
+    ///
+    /// Unix-socket and in-memory connections have none.
+    #[inline]
+    pub fn ip(&self) -> Option<IpAddr> {
+        self.ip
     }
 
     /// Returns the request's HTTP(S) origin, such as `https://example.com`,
@@ -148,6 +168,8 @@ impl Context {
             scoped: RefCell::default(),
             values: RefCell::default(),
             connection: RefCell::default(),
+            request_id: RefCell::default(),
+            span: OnceCell::new(),
         })
     }
 
@@ -195,6 +217,31 @@ impl Context {
         if self.route.set(matched).is_err() {
             unreachable!("a request is routed once");
         }
+        if let (Some(span), Some(route), Some(request)) = (self.span.get(), self.route(), self.request())
+            && !span.is_disabled()
+        {
+            crate::logging::record_route(span, request.method(), route.pattern().as_str());
+        }
+    }
+
+    /// Returns the request's ID, once the `request_id` middleware chose it.
+    pub fn request_id(&self) -> Option<Rc<str>> {
+        self.request_id.borrow().clone()
+    }
+
+    /// Records the request's ID, for its log lines.
+    pub(crate) fn set_request_id(&self, id: &str) {
+        *self.request_id.borrow_mut() = Some(Rc::from(id));
+    }
+
+    /// Returns the request's `tracing` span.
+    pub(crate) fn span(&self) -> Option<&tracing::Span> {
+        self.span.get()
+    }
+
+    /// Records the request's `tracing` span.
+    pub(crate) fn set_span(&self, span: tracing::Span) {
+        let _ = self.span.set(span);
     }
 
     /// Takes the connection controls that came with this request.
@@ -332,11 +379,31 @@ impl Context {
 
     /// Sets a named, serializable value describing this unit of work.
     ///
+    /// Every log line written during the work carries it, after the line's
+    /// own fields. Use [`Self::set_hidden_value`] for a value logs leave out.
+    ///
     /// # Errors
     /// Returns the serialization failure when `value` can't be represented as JSON.
     pub fn set_value(&self, key: impl Into<String>, value: impl serde::Serialize) -> Result<(), Error> {
         self.values.borrow_mut().set(key, value)?;
         Ok(())
+    }
+
+    /// Sets a named value that the application can read but that log lines leave out.
+    ///
+    /// Use it for values such as a token that identify the work without
+    /// belonging in logs.
+    ///
+    /// # Errors
+    /// Returns the serialization failure when `value` can't be represented as JSON.
+    pub fn set_hidden_value(&self, key: impl Into<String>, value: impl serde::Serialize) -> Result<(), Error> {
+        self.values.borrow_mut().set_hidden(key, value)?;
+        Ok(())
+    }
+
+    /// Runs `f` with the values log lines carry, without cloning them.
+    pub(crate) fn with_values<R>(&self, f: impl FnOnce(&Values) -> R) -> R {
+        f(&self.values.borrow())
     }
 
     /// Returns the named value set for `key`.

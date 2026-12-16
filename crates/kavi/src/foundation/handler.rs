@@ -63,9 +63,11 @@ pub trait ErrorHandler {
     ///
     /// It runs inside the failing unit of work's context; read the request
     /// or other details through [`crate::context::current`]. The default
-    /// implementation does nothing.
+    /// implementation logs the failure at the `error` level with
+    /// [`crate::errors::log`]; a handler replacing it calls `log` to keep the
+    /// log line.
     fn report(&self, error: &Error) {
-        let _ = error;
+        crate::errors::log(error);
     }
 
     /// Renders a failure into the response sent through the remaining middleware.
@@ -81,8 +83,8 @@ pub trait ErrorHandler {
 
 /// The standard error handler.
 ///
-/// It reports nothing, redirects a browser back to a form that failed
-/// validation, and renders the standard JSON body otherwise.
+/// It logs server errors (`5xx`), redirects a browser back to a form that
+/// failed validation, and renders the standard JSON body otherwise.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultErrorHandler;
 
@@ -139,6 +141,7 @@ pub trait HttpStatus: StdError + 'static {
 #[derive(Debug)]
 pub struct PanicError {
     message: String,
+    location: Option<String>,
 }
 
 impl PanicError {
@@ -154,13 +157,26 @@ impl PanicError {
         } else {
             String::from("a panic occurred without a message")
         };
-        Self { message }
+        Self {
+            message,
+            location: panics::take_location(),
+        }
     }
 
     /// Returns the message the panic carried.
     #[inline]
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Returns the file, line, and column where the panic occurred, such as
+    /// `src/http/reports.rs:42:9`.
+    ///
+    /// It is known once [`crate::foundation::Configuration::run`] has
+    /// installed logging, which records where each caught panic occurred.
+    #[inline]
+    pub fn location(&self) -> Option<&str> {
+        self.location.as_deref()
     }
 }
 
@@ -171,6 +187,54 @@ impl fmt::Display for PanicError {
 }
 
 impl StdError for PanicError {}
+
+/// Where caught panics occurred.
+///
+/// Logging installs a panic hook that records the location of a panic the
+/// framework catches, for its [`PanicError`], instead of printing it: the
+/// error handler logs it. Panics outside the framework's boundaries reach the
+/// previous hook.
+pub(crate) mod panics {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static CATCHING: Cell<u32> = const { Cell::new(0) };
+        static LOCATION: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Marks the current thread as catching panics until dropped.
+    pub(crate) struct Catching(());
+
+    impl Catching {
+        pub(crate) fn enter() -> Self {
+            CATCHING.set(CATCHING.get() + 1);
+            Self(())
+        }
+    }
+
+    impl Drop for Catching {
+        fn drop(&mut self) {
+            CATCHING.set(CATCHING.get().saturating_sub(1));
+        }
+    }
+
+    /// Takes the location of the last panic the framework caught on this thread.
+    pub(crate) fn take_location() -> Option<String> {
+        LOCATION.take()
+    }
+
+    /// Records the location of each caught panic, and passes other panics to the previous hook.
+    pub(crate) fn install_hook() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if CATCHING.get() > 0 {
+                LOCATION.set(info.location().map(ToString::to_string));
+            } else {
+                previous(info);
+            }
+        }));
+    }
+}
 
 /// Finds the registered status of one error in a failure's source chain.
 type StatusMapping = Box<dyn Fn(&(dyn StdError + 'static)) -> Option<StatusCode> + Send + Sync>;

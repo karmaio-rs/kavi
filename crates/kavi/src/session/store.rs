@@ -257,7 +257,10 @@ impl SessionStore for FileStore {
         let Ok(metadata) = karmaio::fs::metadata(&path).await else {
             return Ok(None);
         };
-        if metadata.modified().map_or(true, |modified| is_expired(modified, lifetime)) {
+        if metadata
+            .modified()
+            .map_or(true, |modified| is_expired(modified, lifetime))
+        {
             return Ok(None);
         }
         match karmaio::fs::read(&path).await {
@@ -420,7 +423,8 @@ impl SessionStore for MemoryStore {
     }
 
     async fn collect_garbage(&self, lifetime: SignedDuration) -> Result<(), Error> {
-        self.sessions().retain(|_, stored| !is_expired(stored.written, lifetime));
+        self.sessions()
+            .retain(|_, stored| !is_expired(stored.written, lifetime));
         Ok(())
     }
 }

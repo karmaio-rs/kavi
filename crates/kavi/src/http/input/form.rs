@@ -176,9 +176,13 @@ fn node_to_json(node: &Node) -> Option<Value> {
         Node::Text(text) => Some(Value::String(text.clone())),
         Node::File(_) => None,
         Node::Group(group) => {
-            let contiguous = group
-                .items()
-                .filter(|items| !items.is_empty() && items.iter().enumerate().all(|(position, (index, _))| position == *index));
+            let contiguous = group.items().filter(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .enumerate()
+                        .all(|(position, (index, _))| position == *index)
+            });
             Some(match contiguous {
                 Some(items) => Value::Array(items.into_iter().filter_map(|(_, node)| node_to_json(node)).collect()),
                 None => Value::Object(to_json(group)),

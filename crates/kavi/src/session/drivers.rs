@@ -101,12 +101,11 @@ impl SessionDrivers<'_, '_> {
             return self;
         }
         self.services.add(factory);
-        self.services
-            .singleton_with::<SessionBackend>(async |resolver| {
-                let store = resolver.owned::<F::Service>().await?;
-                let (session, app) = configs(resolver.config())?;
-                SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
-            });
+        self.services.singleton_with::<SessionBackend>(async |resolver| {
+            let store = resolver.owned::<F::Service>().await?;
+            let (session, app) = configs(resolver.config())?;
+            SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
+        });
         self
     }
 
@@ -166,7 +165,9 @@ fn configs(config: &crate::config::Config) -> Result<(&SessionConfig, &AppConfig
     let session = config
         .get::<SessionConfig>()
         .ok_or_else(|| Error::internal(MissingSection("session")))?;
-    let app = config.get::<AppConfig>().ok_or_else(|| Error::internal(MissingSection("app")))?;
+    let app = config
+        .get::<AppConfig>()
+        .ok_or_else(|| Error::internal(MissingSection("app")))?;
     Ok((session, app))
 }
 

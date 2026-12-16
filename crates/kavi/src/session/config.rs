@@ -158,7 +158,11 @@ impl fmt::Display for SessionDriver {
 impl FromEnv for SessionDriver {
     fn from_env(value: &str) -> Result<Self, ValueError> {
         Ok(match value.trim().to_ascii_lowercase().as_str() {
-            "" => return Err(ValueError::expected("a session driver name, such as `cookie` or `file`")),
+            "" => {
+                return Err(ValueError::expected(
+                    "a session driver name, such as `cookie` or `file`",
+                ));
+            }
             "cookie" => Self::Cookie,
             "file" => Self::File,
             "memory" => Self::Memory,
@@ -246,5 +250,9 @@ fn slug(name: &str) -> String {
         }
     }
     let trimmed = slug.trim_end_matches('_');
-    if trimmed.is_empty() { "kavi".to_owned() } else { trimmed.to_owned() }
+    if trimmed.is_empty() {
+        "kavi".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }

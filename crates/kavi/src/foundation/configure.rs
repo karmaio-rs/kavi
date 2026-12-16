@@ -10,6 +10,7 @@ use http::StatusCode;
 use crate::{
     Error, ErrorHandler, HttpStatus,
     config::{AppConfig, Config, Environment, Sections, default_base_path},
+    logging::{LogGuard, LogLayers, LoggingError},
     routing::Routing,
     services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
 };
@@ -60,6 +61,7 @@ pub struct Configuration {
     sections: Vec<SectionsHook>,
     services: Vec<RegisterHook>,
     swaps: Vec<RegisterHook>,
+    logging: Vec<LoggingHook>,
     hooks: Hooks,
     errors: Errors,
     environment: Option<Environment>,
@@ -67,12 +69,16 @@ pub struct Configuration {
     overrides: Vec<(String, String)>,
     /// The base directory of a test run, set by [`Self::for_testing`].
     testing: Option<PathBuf>,
+    /// The configuration, once loaded ahead of [`Self::prepare`].
+    config: Option<Arc<Config>>,
 }
 
 /// Declares config sections, once per process.
 type SectionsHook = Box<dyn FnOnce(&mut Sections) + Send>;
 /// Registers services, once per process.
 type RegisterHook = Box<dyn FnOnce(&mut Registrar<'_>) + Send>;
+/// Adds log layers, once per process.
+type LoggingHook = Box<dyn FnOnce(&mut LogLayers, &Config) + Send>;
 
 /// An application hook run on every worker after the providers boot.
 pub(super) trait Booted: Send + Sync {
@@ -95,11 +101,13 @@ impl Configuration {
             sections: Vec::new(),
             services: Vec::new(),
             swaps: Vec::new(),
+            logging: Vec::new(),
             hooks: Hooks::default(),
             errors: Errors::default(),
             environment: None,
             overrides: Vec::new(),
             testing: None,
+            config: None,
         }
     }
 
@@ -133,6 +141,28 @@ impl Configuration {
     /// The closure runs once per process.
     pub fn with_services(mut self, register: impl FnOnce(&mut Registrar<'_>) + Send + 'static) -> Self {
         self.services.push(Box::new(register));
+        self
+    }
+
+    /// Sends log lines to more destinations than the configured channels, such as an error tracker.
+    ///
+    /// The hook runs once, when [`Self::run`] installs logging, after every
+    /// provider's [`Provider::logging`], with the loaded configuration. Each
+    /// layer it adds receives events at every level, so give it a filter:
+    ///
+    /// ```rust
+    /// # fn tracker_layer() -> impl tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync {
+    /// #     tracing_subscriber::layer::Identity::new()
+    /// # }
+    /// use tracing_subscriber::Layer;
+    /// use tracing_subscriber::filter::LevelFilter;
+    ///
+    /// let configuration = kavi::Application::configure().with_logging(|logging, _config| {
+    ///     logging.layer(tracker_layer().with_filter(LevelFilter::WARN));
+    /// });
+    /// ```
+    pub fn with_logging(mut self, add: impl FnOnce(&mut LogLayers, &Config) + Send + 'static) -> Self {
+        self.logging.push(Box::new(add));
         self
     }
 
@@ -208,8 +238,8 @@ impl Configuration {
     /// Replaces the handler that reports and renders failures.
     ///
     /// It receives returned [`Error`] values, framework rejections such as
-    /// `404` and `405`, and caught panics. The default handler reports nothing
-    /// and renders the standard JSON body. The handler is shared by every
+    /// `404` and `405`, and caught panics. The default handler logs server
+    /// errors and renders the standard JSON body. The handler is shared by every
     /// worker, so it must be `Send + Sync`; reach worker services from it
     /// through [`crate::context::current`].
     pub fn error_handler(mut self, handler: impl ErrorHandler + Send + Sync + 'static) -> Self {
@@ -365,23 +395,10 @@ impl Configuration {
     /// or the first shared service that fails to build. Shared services built
     /// before a failure are shut down first.
     pub async fn prepare(mut self) -> Result<Blueprint, Error> {
-        self.resolve_environment()?;
-        let environment = self.environment.take().expect("resolved above");
-        let mut sections = Sections::new();
-        sections.add::<AppConfig>();
-        sections.add::<crate::http::input::InputConfig>();
-        #[cfg(feature = "session")]
-        sections.add::<crate::session::SessionConfig>();
-        for provider in &self.providers {
-            provider.config(&mut sections);
-        }
-        for host in &self.hooks.hosts {
-            host.config(&mut sections);
-        }
-        for declare in self.sections {
-            declare(&mut sections);
-        }
-        let config = Arc::new(Config::load(&sections, &environment)?);
+        let config = match self.config.take() {
+            Some(config) => config,
+            None => self.load_config()?,
+        };
 
         let mut pending: Vec<Pending> = Vec::new();
         {
@@ -418,6 +435,47 @@ impl Configuration {
             self.hooks,
             self.errors,
         ))
+    }
+}
+
+impl Configuration {
+    /// Resolves the environment and loads every declared section, once.
+    pub(super) fn load_config(&mut self) -> Result<Arc<Config>, Error> {
+        if let Some(config) = &self.config {
+            return Ok(Arc::clone(config));
+        }
+        self.resolve_environment()?;
+        let environment = self.environment.take().expect("resolved above");
+        let mut sections = Sections::new();
+        sections.add::<AppConfig>();
+        sections.add::<crate::logging::Logging>();
+        sections.add::<crate::http::input::InputConfig>();
+        #[cfg(feature = "session")]
+        sections.add::<crate::session::SessionConfig>();
+        for provider in &self.providers {
+            provider.config(&mut sections);
+        }
+        for host in &self.hooks.hosts {
+            host.config(&mut sections);
+        }
+        for declare in std::mem::take(&mut self.sections) {
+            declare(&mut sections);
+        }
+        let config = Arc::new(Config::load(&sections, &environment)?);
+        self.config = Some(Arc::clone(&config));
+        Ok(config)
+    }
+
+    /// Installs logging from the loaded configuration, with every provider's and the application's layers.
+    pub(super) fn install_logging(&mut self, config: &Config) -> Result<Option<LogGuard>, LoggingError> {
+        let mut layers = LogLayers::default();
+        for provider in &self.providers {
+            provider.logging(&mut layers, config);
+        }
+        for add in std::mem::take(&mut self.logging) {
+            add(&mut layers, config);
+        }
+        crate::logging::install(config, layers)
     }
 }
 

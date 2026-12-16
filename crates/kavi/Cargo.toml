@@ -40,7 +40,10 @@ uuid = { version = "1", features = ["serde"], optional = true }
 memchr = { version = "2" }
 smallvec = { version = "1.15", features = ["union", "const_generics", "const_new"] }
 tracing = { version = "0.1" }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi", "registry", "json", "tracing-log"] }
+tracing-appender = { version = "0.2" }
+tracing-log = { version = "0.2", default-features = false, features = ["std", "log-tracer"] }
+log = { version = "0.4", features = ["std"] }
 
 # Encryption dependencies
 aes-gcm = { version = "0.11", optional = true, default-features = false, features = ["aes", "alloc"] }

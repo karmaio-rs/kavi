@@ -48,6 +48,7 @@ impl Background {
         let settled = karmaio::time::timeout_at(deadline, async { while tasks.join_next().await.is_some() {} }).await;
         if settled.is_err() {
             tracing::warn!(
+                target: "kavi::kernel",
                 remaining = tasks.len(),
                 "background work was still running at the shutdown deadline and was cancelled"
             );

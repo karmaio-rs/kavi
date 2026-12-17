@@ -71,7 +71,7 @@ pub trait RouteModel: Sized + 'static {
     /// Returns a `404` when the key doesn't parse, and an error when the route
     /// names a field this type can't be found by.
     #[doc(hidden)]
-    async fn __find_in_route(parameter: &RouteParameter, parents: &[RouteParameter]) -> Result<Option<Self>, Error> {
+    async fn __find_in_route(parameter: &BindingParam, parents: &[BindingParam]) -> Result<Option<Self>, Error> {
         let _ = parents;
         if let Some(field) = &parameter.field {
             return Err(Error::internal(BindingError::UnsupportedField {
@@ -97,7 +97,7 @@ pub trait RouteModel: Sized + 'static {
 /// A route parameter as route-model binding sees it.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RouteParameter {
+pub struct BindingParam {
     /// The parameter's name, such as `post`.
     pub name: String,
     /// The decoded value from the request.
@@ -112,18 +112,28 @@ pub struct RouteParameter {
 pub enum BindingError {
     /// The request has no route, so no parameter names a record.
     #[error("`{model}` can only be bound on a routed request")]
-    Unrouted { model: &'static str },
+    Unrouted {
+        /// The model's type.
+        model: &'static str,
+    },
     /// The route has no parameter the model names.
     #[error("the route has no `{parameter}` parameter for `{model}`")]
     MissingParameter {
+        /// The model's type.
         model: &'static str,
+        /// The parameter the model names.
         parameter: &'static str,
     },
     /// The route names a field the model can't be found by.
     #[error(
         "`{model}` can't be found by `{field}`: only a model the ORM implements is found by the field a route names, as in `{{post:slug}}`"
     )]
-    UnsupportedField { model: &'static str, field: String },
+    UnsupportedField {
+        /// The model's type.
+        model: &'static str,
+        /// The field the route names.
+        field: String,
+    },
 }
 
 /// A controller argument holding the record named by the route's
@@ -171,7 +181,7 @@ pub(crate) async fn find<T: RouteModel>() -> Result<Rc<T>, Error> {
 }
 
 /// The parameter that names `T`'s record, and the parents it is scoped to.
-fn locate<T: RouteModel>(context: &Context) -> Result<(RouteParameter, Vec<RouteParameter>), Error> {
+fn locate<T: RouteModel>(context: &Context) -> Result<(BindingParam, Vec<BindingParam>), Error> {
     let model = type_name::<T>();
     let route = context
         .route()
@@ -200,7 +210,7 @@ fn locate<T: RouteModel>(context: &Context) -> Result<(RouteParameter, Vec<Route
 }
 
 /// The route's parameters with the fields their captures name.
-fn parameters(route: &CurrentRoute<'_>) -> Vec<RouteParameter> {
+fn parameters(route: &CurrentRoute<'_>) -> Vec<BindingParam> {
     let info = route.info();
     let fields = info
         .domain()
@@ -211,7 +221,7 @@ fn parameters(route: &CurrentRoute<'_>) -> Vec<RouteParameter> {
     route
         .params()
         .zip(fields)
-        .map(|((name, value), field)| RouteParameter {
+        .map(|((name, value), field)| BindingParam {
             name: name.to_owned(),
             value: value.to_owned(),
             field,

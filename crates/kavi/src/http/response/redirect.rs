@@ -36,7 +36,7 @@ const FRAGMENT: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').ad
 /// [`with_status`](crate::http::ResponseExt::with_status), as on any response.
 ///
 /// Building a redirect never fails. An invalid location or query
-/// becomes an [`Error`] that the application's [`crate::ErrorHandler`]
+/// becomes an [`Error`] that the application's [`crate::error::ErrorHandler`]
 /// reports and renders when a controller or middleware returns the redirect.
 #[derive(Debug)]
 #[must_use]
@@ -159,7 +159,7 @@ impl Redirect {
     /// the client sent it. Uploaded files and the top-level `password`,
     /// `password_confirmation`, and `current_password` fields are never
     /// flashed, nor the paths given to
-    /// [`Configuration::dont_flash`](crate::foundation::Configuration::dont_flash).
+    /// [`ErrorConfig::dont_flash`](crate::error::ErrorConfig::dont_flash).
     /// A body nothing read flashes nothing. Available with the `session`
     /// feature.
     #[cfg(feature = "session")]

@@ -47,7 +47,7 @@
 //!
 //! Controllers and middleware declare the services they need. When the
 //! application is built, the router binds every one of them to the worker's
-//! [`crate::services::Services`]. A failed build reports every problem at
+//! [`crate::service::Services`]. A failed build reports every problem at
 //! once: invalid patterns, conflicts, invalid resources and redirects,
 //! parameter types that don't match their routes, and missing services, each
 //! with its registration location. Patterns, constraints, and matchers are
@@ -60,7 +60,7 @@
 //! [`RoutingTable::path_to`]. A controller with `#[controller(params = T)]`
 //! takes a `T`, checked at compile time; others take untyped forms through
 //! [`RouteArgs`]. Templates link by the end of the controller's path, such as
-//! `posts::show`, with [`crate::url::named`].
+//! `posts::show`, with [`crate::url::action`].
 
 mod args;
 pub(crate) mod binding;
@@ -75,16 +75,16 @@ mod matcher;
 mod params;
 mod pattern;
 mod redirect;
-mod resource;
+pub(crate) mod resource;
 mod route;
 mod router;
 mod table;
 
 #[doc(hidden)]
-pub use args::{ParamFields, Values};
-pub use args::{ParamsKind, RouteArgs, RouteParam, Typed, Untyped};
+pub use args::{ArgValues, ParamFields};
+pub use args::{ParamsKind, RouteArg, RouteArgs, Typed, Untyped};
 #[doc(hidden)]
-pub use binding::RouteParameter;
+pub use binding::BindingParam;
 pub use binding::{BindingError, Bound, RouteModel};
 pub(crate) use compile::RouteCache;
 pub use current::CurrentRoute;
@@ -96,8 +96,6 @@ pub use group::RouteGroup;
 pub use kavi_macros::resource;
 pub use params::RouteParams;
 pub use pattern::{Pattern, PatternError};
-#[doc(hidden)]
-pub use resource::{__AddAction, __Missing, __Probe, __SkipAction};
 pub use resource::{Action, Actions, Resource, ResourceRoutes};
 pub use route::{Route, RouteInfo, RouteTarget, ScopedBindings};
 pub use router::Router;

@@ -16,13 +16,13 @@ mod section;
 mod service;
 mod view;
 
-/// Implements `kavi::Provider`, registering each field as an instance.
+/// Implements `kavi::service::Provider`, registering each field as an instance.
 ///
 /// Every field is cloned into the application's services when they are
 /// registered, so field types must be `Clone + Send + Sync + 'static`, and are
 /// then injected as `&T`. Skip a field with `#[provider(skip)]`. Fields may be
 /// conditionally compiled. `#[provider(crate = "framework_alias")]` supports a
-/// renamed Kavi crate. Implement `kavi::Provider` by hand to register
+/// renamed Kavi crate. Implement `kavi::service::Provider` by hand to register
 /// factories, routes, or boot work.
 #[proc_macro_derive(Provider, attributes(provider))]
 pub fn derive_provider(input: TokenStream) -> TokenStream {
@@ -41,7 +41,7 @@ pub fn derive_provider(input: TokenStream) -> TokenStream {
 /// original function directly with explicit arguments.
 ///
 /// Options: `lazy` builds on first use instead of at startup; `shutdown` calls
-/// the service's `kavi::services::Shutdown` implementation when its worker
+/// the service's `kavi::service::Shutdown` implementation when its worker
 /// shuts down; `as = dyn Trait`, repeatable, also registers the service as that
 /// contract; `crate = "framework_alias"` supports a renamed Kavi crate.
 ///
@@ -212,7 +212,7 @@ pub fn resource(input: TokenStream) -> TokenStream {
 /// checked to be from 100 to 999 during expansion, or any expression producing
 /// a `StatusCode`, such as `StatusCode::CONFLICT`.
 ///
-/// Register the type with `Configuration::error_status` so failures it
+/// Register the type with `ErrorConfig::status` so failures it
 /// causes respond with its status. Variants may be conditionally compiled.
 /// `#[http_status(crate = "framework_alias")]` supports a renamed Kavi crate.
 #[proc_macro_derive(HttpStatus, attributes(status, http_status))]
@@ -316,7 +316,7 @@ pub fn derive_view(input: TokenStream) -> TokenStream {
 }
 
 /// Compiles the files under a directory, relative to the crate's manifest,
-/// into the binary, as a `kavi::support::Embedded`.
+/// into the binary, as a `kavi::embed::Embedded`.
 ///
 /// A package embeds the views it ships, so a deployed application has them
 /// without the package's sources: `views.namespace("billing",

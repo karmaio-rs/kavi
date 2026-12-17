@@ -16,7 +16,7 @@ use jiff::SignedDuration;
 use serde_json::Value;
 
 use super::Write;
-use crate::{Error, services::__private::LocalFuture, services::ServiceRef};
+use crate::{Error, service::ServiceRef, service::generated::LocalFuture};
 
 /// Keeps session payloads by session ID. Implement it to add a session driver.
 ///

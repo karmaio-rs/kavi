@@ -4,15 +4,15 @@ use http::StatusCode;
 
 use crate::http::{Request, Response};
 
-use super::Error;
+use crate::Error;
 
 /// Reports and renders every failure that reaches the application boundary.
 ///
 /// A controller or middleware returning `Err(Error)` reaches this handler, as do
 /// routing failures (`404`, `405`), rejected request metadata, and caught panics.
 /// The application first applies the statuses registered with
-/// [`crate::foundation::Configuration::error_status`] and
-/// [`crate::foundation::Configuration::map_error_status`], then asks
+/// [`ErrorConfig::status`](crate::error::ErrorConfig::status) and
+/// [`ErrorConfig::map`](crate::error::ErrorConfig::map), then asks
 /// [`Self::should_report`], reports the failure when it agrees, and renders it.
 /// Middleware outside the failing handler receive the rendered response, so they
 /// can decorate it like any other.
@@ -33,7 +33,7 @@ use super::Error;
 /// handled to the same report.
 ///
 /// ```rust
-/// use kavi::{Error, ErrorHandler, PanicError, context};
+/// use kavi::{Error, context, error::{ErrorHandler, PanicError}};
 ///
 /// struct Logged;
 ///
@@ -64,10 +64,10 @@ pub trait ErrorHandler {
     /// It runs inside the failing unit of work's context; read the request
     /// or other details through [`crate::context::current`]. The default
     /// implementation logs the failure at the `error` level with
-    /// [`crate::errors::log`]; a handler replacing it calls `log` to keep the
+    /// [`crate::error::log`]; a handler replacing it calls `log` to keep the
     /// log line.
     fn report(&self, error: &Error) {
-        crate::errors::log(error);
+        crate::error::log(error);
     }
 
     /// Renders a failure into the response sent through the remaining middleware.
@@ -92,7 +92,7 @@ impl ErrorHandler for DefaultErrorHandler {}
 
 /// Gives an application error type its HTTP status.
 ///
-/// Register the type with [`crate::foundation::Configuration::error_status`]. Any
+/// Register the type with [`ErrorConfig::status`](crate::error::ErrorConfig::status). Any
 /// failure whose source chain contains this type then responds with the
 /// returned status, unless the failure's status was chosen explicitly.
 /// Unregistered types respond with `500 Internal Server Error`.
@@ -101,7 +101,7 @@ impl ErrorHandler for DefaultErrorHandler {}
 /// An enum's own `#[status(..)]` applies to variants without one:
 ///
 /// ```rust
-/// use kavi::HttpStatus;
+/// use kavi::error::HttpStatus;
 /// use kavi::http::StatusCode;
 ///
 /// #[derive(Debug, thiserror::Error, HttpStatus)]
@@ -239,10 +239,24 @@ pub(crate) mod panics {
 /// Finds the registered status of one error in a failure's source chain.
 type StatusMapping = Box<dyn Fn(&(dyn StdError + 'static)) -> Option<StatusCode> + Send + Sync>;
 
-/// The application's failure policy: registered statuses and its error handler.
+/// The application's failure policy: its error handler, the statuses registered
+/// for error types, and the input never flashed back to a form.
 ///
-/// It is configured once and shared by every worker.
-pub(crate) struct Errors {
+/// [`crate::foundation::Configuration::with_errors`] configures it once, and
+/// every worker shares it.
+///
+/// ```rust
+/// use kavi::{Application, http::StatusCode};
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("the payment provider is unavailable")]
+/// struct ProviderDown;
+///
+/// let configuration = Application::configure().with_errors(|errors, _config| {
+///     errors.map::<ProviderDown>(StatusCode::SERVICE_UNAVAILABLE);
+/// });
+/// ```
+pub struct ErrorConfig {
     handler: Arc<dyn ErrorHandler + Send + Sync>,
     /// Later registrations take precedence.
     statuses: Vec<StatusMapping>,
@@ -251,7 +265,7 @@ pub(crate) struct Errors {
     dont_flash: Vec<String>,
 }
 
-impl Default for Errors {
+impl Default for ErrorConfig {
     fn default() -> Self {
         Self {
             handler: Arc::new(DefaultErrorHandler),
@@ -262,31 +276,72 @@ impl Default for Errors {
     }
 }
 
-impl Errors {
-    /// Adds dot-notation paths of input that is never flashed to the session.
+impl fmt::Debug for ErrorConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ErrorConfig")
+            .field("statuses", &self.statuses.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ErrorConfig {
+    /// Replaces the handler that reports and renders failures.
+    ///
+    /// It receives returned [`Error`] values, framework rejections such as
+    /// `404` and `405`, and caught panics. The default handler logs server
+    /// errors and renders the standard JSON body. The handler is shared by every
+    /// worker, so it must be `Send + Sync`; reach worker services from it
+    /// through [`crate::context::current`].
+    pub fn handler(&mut self, handler: impl ErrorHandler + Send + Sync + 'static) -> &mut Self {
+        self.handler = Arc::new(handler);
+        self
+    }
+
+    /// Gives failures caused by `E` the status `E` reports through [`HttpStatus`].
+    ///
+    /// The application searches each failure's source chain, so a wrapped `E`
+    /// also matches. A status chosen explicitly when the [`Error`] was built is
+    /// never replaced. Later registrations take precedence over earlier ones and
+    /// over the framework's own statuses.
+    pub fn status<E: HttpStatus>(&mut self) -> &mut Self {
+        self.statuses
+            .push(Box::new(|error| error.downcast_ref::<E>().map(HttpStatus::status)));
+        self
+    }
+
+    /// Gives failures caused by `E` a fixed status.
+    ///
+    /// Use this for error types from other crates, which cannot implement
+    /// [`HttpStatus`] here, such as a database driver's error that should
+    /// respond with `503 Service Unavailable`. Matching and precedence follow
+    /// [`Self::status`].
+    pub fn map<E: StdError + 'static>(&mut self, status: StatusCode) -> &mut Self {
+        self.statuses
+            .push(Box::new(move |error| error.is::<E>().then_some(status)));
+        self
+    }
+
+    /// Never flashes these input fields to the session as old input, by
+    /// dot-notation path such as `card.number`.
+    ///
+    /// The top-level `password`, `password_confirmation`, and
+    /// `current_password` fields and uploaded files are never flashed
+    /// already. Available with the `session` feature.
     #[cfg(feature = "session")]
-    pub(crate) fn add_dont_flash(&mut self, paths: impl IntoIterator<Item = String>) {
-        self.dont_flash.extend(paths);
+    pub fn dont_flash<I, S>(&mut self, paths: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.dont_flash.extend(paths.into_iter().map(Into::into));
+        self
     }
 
     /// Returns the paths of input that is never flashed, beyond the password fields.
     #[cfg(feature = "session")]
-    pub(crate) fn dont_flash(&self) -> &[String] {
+    pub(crate) fn unflashed(&self) -> &[String] {
         &self.dont_flash
-    }
-
-    pub(crate) fn set_handler(&mut self, handler: Arc<dyn ErrorHandler + Send + Sync>) {
-        self.handler = handler;
-    }
-
-    pub(crate) fn register<E: HttpStatus>(&mut self) {
-        self.statuses
-            .push(Box::new(|error| error.downcast_ref::<E>().map(HttpStatus::status)));
-    }
-
-    pub(crate) fn map<E: StdError + 'static>(&mut self, status: StatusCode) {
-        self.statuses
-            .push(Box::new(move |error| error.is::<E>().then_some(status)));
     }
 
     /// Resolves the failure's status, reports it if the handler agrees, and renders it.

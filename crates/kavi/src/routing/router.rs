@@ -18,7 +18,7 @@ use super::{
 use crate::{
     dispatch::{Chains, Controller, IntoMiddleware, Middleware, MiddlewareFactory, defer_controller},
     http::{Method, StatusCode},
-    services::Services,
+    service::Services,
 };
 
 /// The methods [`Router::any`] registers.
@@ -35,7 +35,7 @@ const ANY: [Method; 7] = [
 /// Registers routes. A route file is a function that receives a `Router`:
 ///
 /// ```rust
-/// use kavi::{controller, routing::Router};
+/// use kavi::{dispatch::controller, routing::Router};
 /// use kavi::http::Request;
 ///
 /// #[controller]

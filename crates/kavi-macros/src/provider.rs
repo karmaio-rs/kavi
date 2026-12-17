@@ -62,8 +62,8 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
         #[automatically_derived]
-        impl #impl_generics #path::Provider for #name #type_generics #where_clause {
-            fn register(&self, services: &mut #path::services::Registrar<'_>) {
+        impl #impl_generics #path::service::Provider for #name #type_generics #where_clause {
+            fn register(&self, services: &mut #path::service::Registrar<'_>) {
                 #(#registrations)*
             }
         }

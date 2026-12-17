@@ -7,7 +7,7 @@ use super::constants;
 /// Please refer [`Constraints`](super::Constraints) for more info.
 #[derive(Debug)]
 #[must_use]
-pub struct SizeLimit {
+pub(crate) struct SizeLimit {
     pub(crate) preamble: u64,
     pub(crate) per_field: u64,
     pub(crate) headers: u64,
@@ -19,7 +19,7 @@ impl SizeLimit {
     ///
     /// Each field is unbounded, while the preamble is
     /// limited to 32 KiB and each field's header block to 64 KiB.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -28,20 +28,20 @@ impl SizeLimit {
     /// The default is 32 KiB. Multipart form submissions normally have no
     /// preamble, but MIME permits one before the first boundary.
     #[allow(dead_code)] // Retained from Multra for future internal configuration.
-    pub const fn preamble(mut self, limit: u64) -> Self {
+    pub(crate) const fn preamble(mut self, limit: u64) -> Self {
         self.preamble = limit;
         self
     }
 
     /// Sets size limit for each field.
-    pub const fn per_field(mut self, limit: u64) -> Self {
+    pub(crate) const fn per_field(mut self, limit: u64) -> Self {
         self.per_field = limit;
         self
     }
 
     /// Sets size limit for a field's full header block.
     #[allow(dead_code)] // Retained from Multra for future internal configuration.
-    pub const fn headers(mut self, limit: u64) -> Self {
+    pub(crate) const fn headers(mut self, limit: u64) -> Self {
         self.headers = limit;
         self
     }
@@ -53,7 +53,7 @@ impl SizeLimit {
     /// will be stored in memory to avoid potential `DoS` attacks from
     /// attackers running the server out of memory.
     #[allow(dead_code)] // Retained from Multra for future internal configuration.
-    pub fn for_field<N: Into<String>>(mut self, field_name: N, limit: u64) -> Self {
+    pub(crate) fn for_field<N: Into<String>>(mut self, field_name: N, limit: u64) -> Self {
         self.field_map.insert(field_name.into(), limit);
         self
     }

@@ -8,7 +8,7 @@ use super::{Controller, DispatchFuture, ErasedController, ErasedMiddleware, Midd
 use crate::{
     http::{Request, response::complete},
     routing::MissingService,
-    services::{Dependencies, Requirement, Services},
+    service::{Dependencies, Requirement, Services},
 };
 
 /// A registered controller or middleware, waiting for the worker's registry.

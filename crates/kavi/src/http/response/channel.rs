@@ -7,7 +7,7 @@ use karmaio::{
     sync::local::mpsc::{self, Receiver},
 };
 
-use crate::{Error, PanicError, foundation::catch_panic};
+use crate::{Error, error::PanicError, foundation::catch_panic};
 
 /// How many sent values may wait for the client before `send` waits.
 const CAPACITY: usize = 16;

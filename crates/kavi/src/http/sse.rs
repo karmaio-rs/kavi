@@ -48,7 +48,7 @@ use crate::{
     Error,
     http::{
         Body, Json, Response,
-        body::{Error as BodyError, Frame, HttpBody, SizeHint, TrailerHint},
+        body::{BodyError, Frame, HttpBody, SizeHint, TrailerHint},
         response::{
             IntoResponse, Invalid,
             channel::{Channel, Sender},

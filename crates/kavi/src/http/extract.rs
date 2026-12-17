@@ -9,7 +9,7 @@
 //! options nor the extractor future needs to be `Send` or `Sync`.
 //!
 //! An extractor that needs a service, such as a user lookup, reaches it through
-//! the ambient [`crate::context`] or [`crate::service`], because it runs
+//! the ambient [`crate::context`] or [`crate::service()`], because it runs
 //! inside the request's unit of work.
 //!
 //! Request and options lifetimes are independent. Outputs may borrow metadata
@@ -28,11 +28,10 @@ use std::fmt;
 
 #[cfg(feature = "typed-headers")]
 use headers::{Header, HeaderMapExt, HeaderName};
-use serde::de::DeserializeOwned;
 
 use super::{
     HeaderMap, Request,
-    input::{Input, InputError, JsonInput, LoadedBody},
+    input::{InputError, JsonInput, LoadedBody},
 };
 use crate::Error;
 
@@ -40,7 +39,7 @@ use crate::Error;
 ///
 /// As an extractor it reads the request's loaded body as
 /// [`RequestExt::json`](super::RequestExt::json) does, so `T` is an
-/// [`Input`] struct or a list of them. Return the same type from a controller
+/// [`Input`](super::input::Input) struct or a list of them. Return the same type from a controller
 /// to respond with any serializable value; see [`crate::http::IntoResponse`].
 ///
 /// # Errors
@@ -59,24 +58,6 @@ impl<'r, T: JsonInput> FromRequestBody<'r> for Json<T> {
         body.json(request).await.map(Json)
     }
 }
-
-/// Extracts the route's parameters into `T`.
-///
-/// `T` may be one value, a tuple in parameter order, or a struct whose fields
-/// name the parameters, such as a controller's `#[controller(params = T)]`
-/// type. Domain parameters come before path parameters. A trailing optional
-/// parameter the request left out is absent, so deserialize it into an
-/// `Option`. Values are decoded by the router and are never interpreted as
-/// query-string syntax. [`super::RequestExt::params`] reads them the same way.
-///
-/// # Errors
-///
-/// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is
-/// [`ParamsError::Invalid`], which responds with a `404`, because there's no
-/// such page. Parameters that don't fit `T` at all are a mistake in the code,
-/// [`ParamsError::Mismatch`], as is extracting them for a request without a
-/// route, [`ParamsError::Unrouted`]; both respond with a `500`.
-pub struct Params<T>(pub T);
 
 /// Errors produced when reading a route's parameters into a type.
 #[derive(Debug, thiserror::Error)]
@@ -112,32 +93,6 @@ impl ParamsError {
                 message: error.to_string(),
             },
         }
-    }
-}
-
-impl<'r, 'o, T: DeserializeOwned, O: ?Sized> FromRequestHead<'r, 'o, O> for Params<T> {
-    type Error = ParamsError;
-
-    #[inline]
-    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
-        super::RequestExt::params(request).map(Params)
-    }
-}
-
-/// Reads the query string into `T`, as [`RequestExt::query`](super::RequestExt::query) does.
-///
-/// # Errors
-///
-/// Fails with [`InvalidInput`](super::input::InvalidInput) as a `400` when the
-/// query string doesn't fit `T`, and with a `400` for a malformed field name.
-pub struct Query<T>(pub T);
-
-impl<'r, 'o, T: Input, O: ?Sized> FromRequestHead<'r, 'o, O> for Query<T> {
-    type Error = Error;
-
-    #[inline]
-    async fn from_head(request: &'r Request, _: &'o O) -> Result<Self, Self::Error> {
-        super::RequestExt::query(request).await.map(Query)
     }
 }
 
@@ -325,12 +280,12 @@ impl std::error::Error for TypedHeaderError {
 /// Extraction may await I/O, such as authentication or tenant lookup,
 /// while borrowing the request immutably and preserving the body.
 ///
-/// Built-in implementations include [`Query`], [`Params`], and [`RawHeaders`].
+/// Built-in implementations include [`RawHeaders`] and, with `typed-headers`, `TypedHeader`.
 /// See [`FromRequestBody`] for extractors that read the body.
 ///
 /// `O` is the explicitly supplied options, defaulting to `()`. Options carry
 /// limits and configuration; an extractor that needs a service reaches it
-/// through the ambient [`crate::context`] or [`crate::service`]. Options are
+/// through the ambient [`crate::context`] or [`crate::service()`]. Options are
 /// borrowed for `'o`, independently of the request's `'r` lifetime.
 /// Implementations can return values borrowing either input and can await I/O.
 /// Implementations without options can be generic over any `O` and ignore it.

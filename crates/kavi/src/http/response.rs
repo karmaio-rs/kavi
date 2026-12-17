@@ -60,7 +60,7 @@ const BINARY: &str = "application/octet-stream";
 /// Implement this for your own types to return them directly from a
 /// controller. `Result<T, E>` also implements this trait when both branches
 /// implement it. At the handler boundary, [`Self::into_outcome`] separates the
-/// result: an [`Error`] goes to the application's [`crate::ErrorHandler`], and
+/// result: an [`Error`] goes to the application's [`crate::error::ErrorHandler`], and
 /// any other value becomes a response. Outer middleware always receive a
 /// concrete response. Application error types implementing this trait keep
 /// their own rendering unless they override [`Self::into_outcome`].
@@ -108,7 +108,7 @@ pub trait IntoResponse {
     /// Converts this value at a handler boundary, separating framework failures.
     ///
     /// The default converts the value with [`Self::into_response`]. [`Error`]
-    /// returns itself as `Err`, so the application's [`crate::ErrorHandler`]
+    /// returns itself as `Err`, so the application's [`crate::error::ErrorHandler`]
     /// reports and renders it. An application error type can override this to
     /// return an [`Error`] and reach the same handler.
     ///

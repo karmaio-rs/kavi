@@ -54,7 +54,7 @@ fn validate_boundary(boundary: &str) -> Result<()> {
 ///
 /// Returns an error if the value is not a valid `multipart/form-data` content
 /// type, has no boundary parameter, or contains an invalid boundary.
-pub fn parse_boundary<T: AsRef<str>>(content_type: T) -> Result<String> {
+pub(super) fn parse_boundary<T: AsRef<str>>(content_type: T) -> Result<String> {
     let m = content_type
         .as_ref()
         .parse::<mime::Mime>()

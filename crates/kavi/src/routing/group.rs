@@ -14,7 +14,7 @@ use crate::dispatch::{IntoMiddleware, Middleware};
 /// nested groups, which can add to them:
 ///
 /// ```rust
-/// use kavi::{controller, routing::Router};
+/// use kavi::{dispatch::controller, routing::Router};
 /// use kavi::http::Request;
 ///
 /// #[controller]

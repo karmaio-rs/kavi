@@ -257,8 +257,8 @@ pub mod paths {
     use super::AppConfig;
     use crate::Error;
 
-    fn app() -> Result<crate::services::ServiceRef<AppConfig>, Error> {
-        super::super::section::<AppConfig>()
+    fn app() -> Result<crate::service::ServiceRef<AppConfig>, Error> {
+        crate::config::<AppConfig>()
     }
 
     /// Returns the path of `relative` under the base directory.

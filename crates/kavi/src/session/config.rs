@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 
 use crate::{
     config::{AppConfig, FieldSpec, FromEnv, Loader, Section, ValueError},
-    http::cookies::SameSite,
+    http::cookie::SameSite,
 };
 
 /// Where sessions are kept, how long they last, and the session cookie's attributes.

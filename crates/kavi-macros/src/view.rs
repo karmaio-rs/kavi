@@ -26,14 +26,14 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     generics
         .make_where_clause()
         .predicates
-        .push(syn::parse_quote!(Self: #path::view::__private::Serialize));
+        .push(syn::parse_quote!(Self: #path::__private::view::Serialize));
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #path::view::IntoView for #name #type_generics #where_clause {
             #[inline]
             fn into_view(self) -> #path::view::View {
-                #path::view::__private::typed(#template, &self, ::core::any::type_name::<Self>())
+                #path::__private::view::typed(#template, &self, ::core::any::type_name::<Self>())
             }
         }
 
@@ -142,7 +142,7 @@ pub(super) fn embed(input: TokenStream) -> syn::Result<TokenStream> {
     });
     let root = root.to_string_lossy();
     Ok(quote! {
-        #path::support::Embedded::__new(#root, &[#(#entries),*])
+        #path::embed::Embedded::__new(#root, &[#(#entries),*])
     })
 }
 

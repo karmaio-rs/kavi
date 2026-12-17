@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Parser using an owned completion-native body and exclusive field borrows.
-pub struct Multipart {
+pub(crate) struct Multipart {
     state: MultipartState,
 }
 
@@ -47,7 +47,11 @@ pub(super) enum StreamingStage {
 
 impl Multipart {
     /// Creates a parser with explicit limits for untrusted input.
-    pub fn with_constraints(body: crate::http::Body, boundary: impl Into<String>, constraints: Constraints) -> Self {
+    pub(crate) fn with_constraints(
+        body: crate::http::Body,
+        boundary: impl Into<String>,
+        constraints: Constraints,
+    ) -> Self {
         let boundary = boundary.into();
         let boundary_bytes = format!("{}{}", constants::BOUNDARY_EXT, boundary).into_bytes();
         let field_boundary_bytes = format!("{}{}{}", constants::CRLF, constants::BOUNDARY_EXT, boundary).into_bytes();
@@ -67,7 +71,7 @@ impl Multipart {
     }
 
     /// Returns the next field. A returned field borrows this parser exclusively.
-    pub async fn next_field(&mut self) -> Result<Option<Field<'_>>> {
+    pub(crate) async fn next_field(&mut self) -> Result<Option<Field<'_>>> {
         loop {
             karmaio::runtime::coop::consume_budget().await;
             let before = self.state.progress();

@@ -62,7 +62,7 @@ impl Default for MultipartLimits {
 /// Creating it validates the content type and boundary without reading body frames.
 ///
 /// ```rust
-/// use kavi::{Error, controller, http::{Request, multipart::Multipart}};
+/// use kavi::{Error, dispatch::controller, http::{Request, multipart::Multipart}};
 ///
 /// #[controller]
 /// async fn upload(request: &mut Request) -> Result<String, Error> {

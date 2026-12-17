@@ -8,7 +8,7 @@
 //!
 //! ```rust
 //! use jiff::ToSpan;
-//! use kavi::http::{Request, RequestExt, ResponseExt, Text, cookies::Cookie};
+//! use kavi::http::{Request, RequestExt, ResponseExt, Text, cookie::Cookie};
 //!
 //! async fn toggle_theme(request: &mut Request) -> impl kavi::http::IntoResponse {
 //!     let theme = match request.cookie("theme").as_deref() {
@@ -29,10 +29,14 @@
 //! `session` feature, the defaults are `Path=/`, `SameSite=Lax`, and `Secure`
 //! when `APP_URL` uses `https`.
 //!
-//! Routes behind [`encrypt_cookies`](super::middleware::encrypt_cookies),
+//! Routes behind [`encrypt_cookies`],
 //! which the [`web`](super::middleware::web) group starts with, encrypt the
 //! cookies they send and decrypt the cookies the browser sends back.
 //! Elsewhere, cookies are sent and read as they are.
+
+mod encryption;
+
+pub use encryption::{CookieOptions, encrypt_cookies};
 
 use std::time::{Duration, SystemTime};
 
@@ -42,8 +46,8 @@ use http::{
 };
 use jiff::{Timestamp, ZonedArithmetic, tz::TimeZone};
 
-use super::{Request, Response};
-use crate::{Error, config::AppConfig, context, crypt::Encrypter, services::ServiceRef};
+use crate::http::{Request, Response};
+use crate::{Error, config::AppConfig, context, crypt::Encrypter, service::ServiceRef};
 
 /// The longest lifetime browsers keep a cookie for: 400 days.
 const FOREVER: Duration = Duration::from_secs(400 * 24 * 60 * 60);
@@ -53,7 +57,7 @@ const FOREVER: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 ///
 /// ```rust
 /// use jiff::ToSpan;
-/// use kavi::http::{ResponseExt, Text, cookies::{Cookie, SameSite}};
+/// use kavi::http::{ResponseExt, Text, cookie::{Cookie, SameSite}};
 ///
 /// let response = Text("Saved")
 ///     .with_cookie(Cookie::new("remember", "1").max_age(30.days()))
@@ -352,7 +356,7 @@ pub(crate) fn raw(request: &Request, name: &str) -> Option<String> {
 }
 
 /// Returns the request cookie's value, decrypted when
-/// [`encrypt_cookies`](super::middleware::encrypt_cookies) encrypts it.
+/// [`encrypt_cookies`] encrypts it.
 pub(crate) fn read(request: &Request, name: &str) -> Option<String> {
     match context::installed().and_then(|context| context.get::<Decrypter>()) {
         Some(decrypter) if decrypter.encrypts(name) => decrypter.read(request, name),
@@ -361,7 +365,7 @@ pub(crate) fn read(request: &Request, name: &str) -> Option<String> {
 }
 
 /// Decrypts the request's cookies as they're read, for
-/// [`encrypt_cookies`](super::middleware::encrypt_cookies).
+/// [`encrypt_cookies`].
 ///
 /// It lives in the request's [`Context`](crate::context::Context), on the
 /// worker that handles the request. Decrypting on read leaves the cookies
@@ -402,7 +406,7 @@ fn open(encrypter: &Encrypter, name: &str, value: &str) -> Option<String> {
     String::from_utf8(plaintext).ok()
 }
 
-/// Encrypts the cookies that [`encrypt_cookies`](super::middleware::encrypt_cookies) sends.
+/// Encrypts the cookies that [`encrypt_cookies`] sends.
 pub(crate) struct Sealer<'a> {
     pub(crate) encrypter: &'a Encrypter,
     pub(crate) except: &'a [String],

@@ -20,12 +20,12 @@
 //! pub struct HttpClient;
 //! pub struct Stripe { key: String }
 //!
-//! #[kavi::singleton]
+//! #[kavi::service::singleton]
 //! async fn http_client() -> Result<HttpClient, Error> {
 //!     Ok(HttpClient)
 //! }
 //!
-//! #[kavi::singleton]
+//! #[kavi::service::singleton]
 //! async fn stripe(config: &StripeConfig, _http: &HttpClient) -> Result<Stripe, Error> {
 //!     Ok(Stripe { key: config.key.clone() })
 //! }
@@ -33,9 +33,9 @@
 //!
 //! | Attribute | Built | Can depend on |
 //! | --- | --- | --- |
-//! | `#[kavi::shared]` | Once per process, before the workers start. The value must be `Send + Sync`. | Config sections, instances, other shared services |
-//! | `#[kavi::singleton]` | Once per worker, eagerly at startup | The above and other singletons |
-//! | `#[kavi::scoped]` | Once per unit of work, on first use. May take `&Request` first. | All of the above and other scoped services |
+//! | `#[kavi::service::shared]` | Once per process, before the workers start. The value must be `Send + Sync`. | Config sections, instances, other shared services |
+//! | `#[kavi::service::singleton]` | Once per worker, eagerly at startup | The above and other singletons |
+//! | `#[kavi::service::scoped]` | Once per unit of work, on first use. May take `&Request` first. | All of the above and other scoped services |
 //!
 //! Register factories with [`Registrar::add`], already-built values with
 //! [`Registrar::instance`], and fakes with [`Registrar::swap`].
@@ -65,10 +65,8 @@ use std::{
     fmt,
 };
 
-use crate::{Error, context};
-
 pub use descriptor::Descriptor;
-pub use kavi_macros::{scoped, shared, singleton};
+pub use kavi_macros::{Provider, scoped, shared, singleton};
 pub use provider::Provider;
 pub use registry::{Dependencies, Injector, Resolver, Services};
 pub use table::{Registrar, ServiceError, ServiceProblem};
@@ -169,8 +167,8 @@ impl Eq for Requirement {}
 
 /// Releases a service's resources when its worker or the process shuts down.
 ///
-/// Opt in per factory with `#[kavi::singleton(shutdown)]` or
-/// `#[kavi::shared(shutdown)]`. Shutdowns run newest first, after serving has
+/// Opt in per factory with `#[kavi::service::singleton(shutdown)]` or
+/// `#[kavi::service::shared(shutdown)]`. Shutdowns run newest first, after serving has
 /// stopped, so a service shuts down before the services it depends on.
 #[allow(async_fn_in_trait)]
 pub trait Shutdown {
@@ -178,37 +176,10 @@ pub trait Shutdown {
     async fn shutdown(&self);
 }
 
-/// Resolves a registered service through the current unit of work.
-///
-/// This is the unchecked escape hatch: a controller or factory that declares
-/// `&T` as a parameter is checked when the application is built, but this
-/// lookup is only checked when it runs. Use it where a parameter can't reach,
-/// such as inside an extractor or a model method. Scoped services resolve to
-/// the current unit of work's instance.
-///
-/// ```rust
-/// # use kavi::Error;
-/// # struct Mailer;
-/// # impl Mailer { async fn send(&self) {} }
-/// async fn welcome() -> Result<(), Error> {
-///     let mailer = kavi::service::<Mailer>().await?;
-///     mailer.send().await;
-///     Ok(())
-/// }
-/// ```
-///
-/// # Errors
-/// Returns an error outside every unit of work, when nothing registers `T`,
-/// or when building `T` fails.
-pub async fn service<T: ?Sized + 'static>() -> Result<ServiceRef<T>, Error> {
-    let context = context::current()?;
-    context.app().services.owned::<T>().await
-}
-
 /// A registrable service factory.
 ///
-/// Implemented by the factories `#[kavi::singleton]`, `#[kavi::scoped]`, and
-/// `#[kavi::shared]` generate. Register one with [`Registrar::add`].
+/// Implemented by the factories `#[kavi::service::singleton]`, `#[kavi::service::scoped]`, and
+/// `#[kavi::service::shared]` generate. Register one with [`Registrar::add`].
 pub trait Factory: 'static {
     /// The service the factory builds.
     type Service: ?Sized + 'static;
@@ -218,9 +189,9 @@ pub trait Factory: 'static {
     fn descriptor(self) -> Descriptor;
 }
 
-/// Items used by generated factories and handlers.
-#[doc(hidden)]
-pub mod __private {
+/// Items used by generated factories and handlers, exported as
+/// `kavi::__private::service`.
+pub(crate) mod generated {
     pub use super::{
         descriptor::{LocalBuildFn, SharedBuildFn},
         value::{

@@ -123,16 +123,16 @@ fn found_actions(module: &[&Ident]) -> TokenStream {
         {
             #(
                 #[allow(non_upper_case_globals, dead_code)]
-                const #names: ::kavi::routing::__Missing = ::kavi::routing::__Missing;
+                const #names: ::kavi::__private::routing::__Missing = ::kavi::__private::routing::__Missing;
             )*
             {
                 #[allow(unused_imports)]
                 use #(#module)::*::*;
                 #[allow(unused_imports)]
-                use ::kavi::routing::{__AddAction as _, __SkipAction as _};
+                use ::kavi::__private::routing::{__AddAction as _, __SkipAction as _};
                 let __kavi_resource = ::kavi::routing::Resource::new();
                 #(
-                    let __kavi_resource = (&::kavi::routing::__Probe(#names))
+                    let __kavi_resource = (&::kavi::__private::routing::__Probe(#names))
                         .__action(__kavi_resource, ::kavi::routing::Action::#variants);
                 )*
                 __kavi_resource

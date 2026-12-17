@@ -16,7 +16,7 @@
 //! request, and until the last spawned task carrying it ends.
 //!
 //! ```rust
-//! use kavi::{Error, controller, context};
+//! use kavi::{Error, context, dispatch::controller};
 //! use kavi::http::{Request, RequestExt};
 //!
 //! struct Tenant(String);
@@ -53,7 +53,7 @@ use crate::{
     foundation::AppParts,
     http::{Method, RequestContext, Uri},
     routing::{CurrentRoute, Matched},
-    services::ScopedCell,
+    service::ScopedCell,
 };
 
 use memo::{Memo, MemoCell, MemoKey};
@@ -430,32 +430,4 @@ impl fmt::Debug for Context {
 /// Recovers a slot's typed value; slots are keyed by the type they store.
 fn downcast<T: 'static>(value: Rc<dyn Any>) -> Option<Rc<T>> {
     value.downcast::<T>().ok()
-}
-
-/// Reports a failure that was handled, and carries on.
-///
-/// The failure goes through the application's [`crate::ErrorHandler`] exactly
-/// as a returned failure would: registered statuses are applied, then
-/// [`crate::ErrorHandler::should_report`] decides whether
-/// [`crate::ErrorHandler::report`] sees it. Nothing is rendered. Outside every
-/// unit of work there is no handler to report to, and the failure is dropped.
-///
-/// ```rust
-/// # use kavi::{Error, controller};
-/// # use kavi::http::Request;
-/// # async fn send_receipt() -> Result<(), std::io::Error> { Ok(()) }
-/// #[controller]
-/// async fn checkout(request: &mut Request) -> Result<&'static str, Error> {
-///     if let Err(error) = send_receipt().await {
-///         kavi::report(error);
-///     }
-///     Ok("Thank you for your order")
-/// }
-/// ```
-#[track_caller]
-pub fn report(error: impl Into<Error>) {
-    let error = error.into();
-    if let Some(context) = scope::installed() {
-        context.app().errors.report(error);
-    }
 }

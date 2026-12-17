@@ -1,7 +1,7 @@
 use std::{any::TypeId, rc::Rc};
 
 use super::{ErasedMiddleware, MiddlewareFactory};
-use crate::{routing::MissingService, services::Services};
+use crate::{routing::MissingService, service::Services};
 
 /// A worker's bound middleware, shared by the chains that index into it.
 ///

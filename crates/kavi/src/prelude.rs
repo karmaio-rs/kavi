@@ -11,15 +11,14 @@
 //! ```
 
 pub use crate::{
-    Error, ErrorContext, OrAbort, abort, controller,
-    dispatch::Next,
+    Error, ErrorContext, OrAbort, abort,
+    dispatch::{Next, controller, middleware},
     http::{
         Created, Download, File, Html, IntoResponse, Json, JsonStream, Method, NoContent, Redirect, Request,
         RequestExt, Response, ResponseExt, StatusCode, Streamed, Text, header,
         input::{Input, UploadedFile},
         sse::EventStream,
     },
-    middleware,
     routing::Router,
 };
 

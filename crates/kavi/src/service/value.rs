@@ -278,7 +278,7 @@ impl<T: ?Sized + fmt::Debug + 'static> fmt::Debug for Resolved<'_, T> {
 
 /// An owned handle to a resolved service.
 ///
-/// Returned by [`crate::service`]. It dereferences to `T` and keeps the
+/// Returned by [`crate::service()`]. It dereferences to `T` and keeps the
 /// service alive while it is held. Cloning it is cheap.
 pub struct ServiceRef<T: ?Sized + 'static>(Rc<Value<T>>);
 

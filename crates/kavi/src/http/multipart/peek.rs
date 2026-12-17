@@ -25,7 +25,7 @@ pub(crate) async fn peek_field(
     body: &mut Body,
     headers: &HeaderMap,
     name: &str,
-) -> Result<Option<String>, crate::http::body::Error> {
+) -> Result<Option<String>, crate::http::body::BodyError> {
     let Ok(boundary) = parser::parse_boundary(crate::http::content_type::value(headers)) else {
         return Ok(None);
     };
@@ -133,7 +133,7 @@ struct Replay {
 
 impl HttpBody for Replay {
     type Data = Bytes;
-    type Error = crate::http::body::Error;
+    type Error = crate::http::body::BodyError;
 
     async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Self::Error> {
         if let Some(prefix) = self.prefix.take() {

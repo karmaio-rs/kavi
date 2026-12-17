@@ -54,10 +54,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{
-    Error, context,
-    services::{Descriptor, ServiceRef},
-};
+use crate::service::Descriptor;
 
 pub(crate) use app::default_base_path;
 pub use app::{AppConfig, AppEnvironment, AppKey, paths};
@@ -67,32 +64,6 @@ pub use field::{Field, FieldSpec, Loader, Source};
 pub use kavi_macros::Section;
 pub use secret::Secret;
 pub use value::{FromEnv, ValueError};
-
-/// Returns the loaded section `T` through the current unit of work.
-///
-/// Also available as `kavi::config::<T>()`. Prefer injecting `&T` into a
-/// controller or factory, which is checked when the application is built; use
-/// this where a parameter can't reach, such as in a model method or a helper.
-///
-/// ```rust
-/// # use kavi::{Error, config::Section};
-/// #[derive(Section)]
-/// struct MailConfig {
-///     #[env("MAIL_FROM")]
-///     from: String,
-/// }
-///
-/// fn sender() -> Result<String, Error> {
-///     Ok(kavi::config::<MailConfig>()?.from.clone())
-/// }
-/// ```
-///
-/// # Errors
-/// Returns an error outside every unit of work, or when section `T` wasn't
-/// declared.
-pub fn section<T: Send + Sync + 'static>() -> Result<ServiceRef<T>, Error> {
-    context::current()?.app().services.built::<T>()
-}
 
 /// A group of related settings loaded from environment variables.
 ///

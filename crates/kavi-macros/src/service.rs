@@ -212,7 +212,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
         }
         let ty = handler::dependency_type(argument, clone)?;
         let position = requirements.len();
-        requirements.push(quote_spanned!(ty.span()=> #path::services::Requirement::of::<#ty>()));
+        requirements.push(quote_spanned!(ty.span()=> #path::service::Requirement::of::<#ty>()));
         resolutions.push(quote_spanned!(ty.span()=>
             let #resolved = #injector.get::<#ty>(#position).await?;
         ));
@@ -281,12 +281,12 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
             .push(syn::parse2(bound)?);
     }
     let wrap = if fallible {
-        quote!(#path::services::__private::IntoService::<#service>::into_service(#value)?)
+        quote!(#path::__private::service::IntoService::<#service>::into_service(#value)?)
     } else {
         quote!(#value)
     };
     let shutdown_function = if shutdown {
-        quote!(::core::option::Option::Some(#path::services::__private::shutdown::<#service>))
+        quote!(::core::option::Option::Some(#path::__private::service::shutdown::<#service>))
     } else {
         quote!(::core::option::Option::None)
     };
@@ -298,24 +298,24 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                 .make_where_clause()
                 .predicates
                 .push(parse_quote!(#service: ::core::marker::Send + ::core::marker::Sync + 'static));
-            let keys = quote!(#path::services::__private::Keys::shared::<#service>()
+            let keys = quote!(#path::__private::service::Keys::shared::<#service>()
                 #(.shared_contract::<#contracts>())*);
             let build = quote! {
                 fn #build_name<'a>(
-                    #injector: #path::services::Injector<'a, 'a>,
-                ) -> #path::services::__private::LocalFuture<
+                    #injector: #path::service::Injector<'a, 'a>,
+                ) -> #path::__private::service::LocalFuture<
                     'a,
                     ::core::result::Result<
-                        ::std::sync::Arc<dyn #path::services::__private::SharedValue>,
+                        ::std::sync::Arc<dyn #path::__private::service::SharedValue>,
                         #path::Error,
                     >,
                 > {
                     ::std::boxed::Box::pin(async move {
                         #(#resolutions)*
                         let #value = Self::#invoke_name(&Self { _private: ::core::marker::PhantomData }, #(#arguments),*)#awaited;
-                        ::core::result::Result::Ok(#path::services::__private::SharedHolder::share(
+                        ::core::result::Result::Ok(#path::__private::service::SharedHolder::share(
                             #wrap,
-                            |#value: &::std::sync::Arc<#service>, exposed: #path::services::__private::Exposed| {
+                            |#value: &::std::sync::Arc<#service>, exposed: #path::__private::service::Exposed| {
                                 exposed #(.shared_contract::<#contracts>({
                                     let contract: ::std::sync::Arc<#service> = ::std::sync::Arc::clone(#value);
                                     contract
@@ -327,7 +327,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                 }
             };
             let descriptor =
-                quote!(#path::services::Descriptor::shared(#label, #keys, Self::REQUIREMENTS, Self::#build_name));
+                quote!(#path::service::Descriptor::shared(#label, #keys, Self::REQUIREMENTS, Self::#build_name));
             (build, descriptor)
         }
         Lifetime::Singleton | Lifetime::Scoped => {
@@ -335,21 +335,21 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                 .make_where_clause()
                 .predicates
                 .push(parse_quote!(#service: 'static));
-            let keys = quote!(#path::services::__private::Keys::local::<#service>()
+            let keys = quote!(#path::__private::service::Keys::local::<#service>()
                 #(.local_contract::<#contracts>())*);
             let build = quote! {
                 fn #build_name<'a>(
-                    #injector: #path::services::Injector<'a, 'a>,
-                ) -> #path::services::__private::LocalFuture<
+                    #injector: #path::service::Injector<'a, 'a>,
+                ) -> #path::__private::service::LocalFuture<
                     'a,
-                    ::core::result::Result<#path::services::__private::Built, #path::Error>,
+                    ::core::result::Result<#path::__private::service::Built, #path::Error>,
                 > {
                     ::std::boxed::Box::pin(async move {
                         #(#resolutions)*
                         let #value = Self::#invoke_name(&Self { _private: ::core::marker::PhantomData }, #(#arguments),*)#awaited;
-                        ::core::result::Result::Ok(#path::services::__private::Built::local(
+                        ::core::result::Result::Ok(#path::__private::service::Built::local(
                             ::std::rc::Rc::new(#wrap),
-                            |#value: &::std::rc::Rc<#service>, exposed: #path::services::__private::Exposed| {
+                            |#value: &::std::rc::Rc<#service>, exposed: #path::__private::service::Exposed| {
                                 exposed #(.local_contract::<#contracts>({
                                     let contract: ::std::rc::Rc<#service> = ::std::rc::Rc::clone(#value);
                                     contract
@@ -361,9 +361,9 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                 }
             };
             let descriptor = if lifetime == Lifetime::Singleton {
-                quote!(#path::services::Descriptor::singleton(#label, #keys, Self::REQUIREMENTS, #lazy, Self::#build_name))
+                quote!(#path::service::Descriptor::singleton(#label, #keys, Self::REQUIREMENTS, #lazy, Self::#build_name))
             } else {
-                quote!(#path::services::Descriptor::scoped(#label, #keys, Self::REQUIREMENTS, #takes_request, Self::#build_name))
+                quote!(#path::service::Descriptor::scoped(#label, #keys, Self::REQUIREMENTS, #takes_request, Self::#build_name))
             };
             (build, descriptor)
         }
@@ -372,7 +372,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
         factory_generics
             .make_where_clause()
             .predicates
-            .push(parse_quote!(#service: #path::services::Shutdown));
+            .push(parse_quote!(#service: #path::service::Shutdown));
     }
     let (factory_impl, _, factory_where) = factory_generics.split_for_impl();
     let attribute = lifetime.attribute();
@@ -414,17 +414,17 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
 
         #(#configuration)*
         impl #factory_impl #adapter #type_generics #factory_where {
-            const REQUIREMENTS: &'static [#path::services::Requirement] = &[#(#requirements),*];
+            const REQUIREMENTS: &'static [#path::service::Requirement] = &[#(#requirements),*];
 
             #build
         }
 
         #(#configuration)*
         #[automatically_derived]
-        impl #factory_impl #path::services::Factory for #adapter #type_generics #factory_where {
+        impl #factory_impl #path::service::Factory for #adapter #type_generics #factory_where {
             type Service = #service;
 
-            fn descriptor(self) -> #path::services::Descriptor {
+            fn descriptor(self) -> #path::service::Descriptor {
                 #descriptor
             }
         }

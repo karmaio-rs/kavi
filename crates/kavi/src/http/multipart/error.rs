@@ -30,10 +30,16 @@ pub enum MultipartError {
     Write(std::io::Error),
     /// An unknown field is detected when multipart
     /// parser field constraints are added.
-    UnknownField { field_name: Option<String> },
+    UnknownField {
+        /// The field's name, if it has one.
+        field_name: Option<String>,
+    },
 
     /// The field data is found incomplete.
-    IncompleteFieldData { field_name: Option<String> },
+    IncompleteFieldData {
+        /// The field's name, if it has one.
+        field_name: Option<String>,
+    },
 
     /// Couldn't read the field headers completely.
     IncompleteHeaders,
@@ -43,24 +49,45 @@ pub enum MultipartError {
 
     /// Failed to decode the field's raw header name to
     /// [`HeaderName`](http::header::HeaderName) type.
-    DecodeHeaderName { name: String, cause: BoxError },
+    DecodeHeaderName {
+        /// The raw header name.
+        name: String,
+        /// Why it doesn't decode.
+        cause: BoxError,
+    },
 
     /// Failed to decode the field's raw header value to
     /// [`HeaderValue`](http::header::HeaderValue) type.
-    DecodeHeaderValue { value: Vec<u8>, cause: BoxError },
+    DecodeHeaderValue {
+        /// The raw header value.
+        value: Vec<u8>,
+        /// Why it doesn't decode.
+        cause: BoxError,
+    },
 
     /// Multipart stream is incomplete.
     IncompleteStream,
 
     /// The incoming field size exceeded the maximum limit.
-    FieldSizeExceeded { limit: u64, field_name: Option<String> },
+    FieldSizeExceeded {
+        /// The limit in bytes.
+        limit: u64,
+        /// The field's name, if it has one.
+        field_name: Option<String>,
+    },
 
     /// The data before the first multipart boundary exceeded the maximum
     /// limit.
-    PreambleSizeExceeded { limit: u64 },
+    PreambleSizeExceeded {
+        /// The limit in bytes.
+        limit: u64,
+    },
 
     /// The incoming field headers exceeded the maximum limit.
-    HeadersSizeExceeded { limit: u64 },
+    HeadersSizeExceeded {
+        /// The limit in bytes.
+        limit: u64,
+    },
 
     /// Stream read failed.
     StreamReadFailed(BoxError),
@@ -75,7 +102,10 @@ pub enum MultipartError {
     NoBoundary,
 
     /// The boundary parameter is outside the allowed multipart boundary syntax.
-    InvalidBoundary { boundary: String },
+    InvalidBoundary {
+        /// The boundary as given.
+        boundary: String,
+    },
 }
 
 impl Display for MultipartError {

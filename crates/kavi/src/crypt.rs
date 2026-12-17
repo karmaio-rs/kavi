@@ -220,7 +220,7 @@ pub async fn decrypt<T: DeserializeOwned>(payload: &str) -> Result<T, Error> {
 }
 
 /// Returns the application's encrypter through the current unit of work.
-async fn current() -> Result<crate::services::ServiceRef<Encrypter>, Error> {
+async fn current() -> Result<crate::service::ServiceRef<Encrypter>, Error> {
     let context = crate::context::current()?;
     if !context.app().services.contains::<Encrypter>() {
         return Err(Error::internal(KeyError::Missing));

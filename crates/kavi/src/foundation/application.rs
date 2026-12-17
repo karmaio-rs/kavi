@@ -13,9 +13,10 @@ use jiff::SignedDuration;
 use tracing::Instrument;
 
 use crate::{
-    Error, PanicError,
+    Error,
     context::{self, Context, RequestInfo},
     dispatch::{DispatchFuture, ErasedController, ErasedMiddleware, Next, Terminal},
+    error::{ErrorConfig, PanicError},
     http::{
         Body, HeaderValue, MetadataError, Method, Request, RequestContext, RequestExt, RequestMetadata, Response,
         StatusCode, Uri,
@@ -25,10 +26,10 @@ use crate::{
     },
     logging::RequestLine,
     routing::{RecognitionError, Recognized, RoutingTable},
-    services::Services,
+    service::Services,
 };
 
-use super::{Background, Configuration, Errors};
+use super::{Background, Configuration};
 
 /// An assembled, worker-local application with no listener or runtime ownership.
 ///
@@ -39,7 +40,7 @@ use super::{Background, Configuration, Errors};
 /// The application owns each request and lends mutable references through the
 /// middleware and controller chain. Every completed call returns an owned
 /// response. Returned [`Error`] values, framework rejections, and contained
-/// panics all reach one [`crate::ErrorHandler`], which reports and renders them before
+/// panics all reach one [`crate::error::ErrorHandler`], which reports and renders them before
 /// the response returns through middleware. Original HEAD finalization occurs
 /// after all middleware returns.
 /// Calls can overlap on a worker. The application spawns only the
@@ -57,7 +58,7 @@ pub struct Application {
 /// The parts of a worker's application that every context can reach.
 pub(crate) struct AppParts {
     pub(crate) routes: RoutingTable,
-    pub(crate) errors: Arc<Errors>,
+    pub(crate) errors: Arc<ErrorConfig>,
     pub(crate) services: Rc<Services>,
     pub(crate) background: Background,
     /// Whether request lines are logged at `debug` rather than `info`.
@@ -144,11 +145,11 @@ impl Application {
     /// Owns one request through dispatch and finalizes its returned response.
     ///
     /// Application middleware also surrounds metadata-validation failures. Such
-    /// failures are rendered by the [`crate::ErrorHandler`] instead of entering routing.
+    /// failures are rendered by the [`crate::error::ErrorHandler`] instead of entering routing.
     /// Middleware may inspect and modify that response normally.
     ///
     /// A panic from any middleware or controller is contained here. It is
-    /// reported and rendered by the [`crate::ErrorHandler`] as a 500 with a
+    /// reported and rendered by the [`crate::error::ErrorHandler`] as a 500 with a
     /// [`PanicError`] source, so a single request cannot take the worker task
     /// down. A panic in the serving connection, before or after this call, is
     /// outside this boundary. Late response-body failures belong to the serving
@@ -157,7 +158,7 @@ impl Application {
     /// The panic unwinds every frame between the defect and this boundary, so
     /// middleware that was awaiting downstream does not resume and cannot
     /// decorate the rendered response. Brand the 500 in
-    /// [`crate::ErrorHandler::render`] instead.
+    /// [`crate::error::ErrorHandler::render`] instead.
     ///
     /// The request's [`Context`] is installed around every poll of dispatch.
     /// When the response body streams, the context stays installed around each
@@ -250,7 +251,7 @@ impl Application {
             let response = complete(Ok(response), request).await;
             #[cfg(feature = "cookies")]
             let response = match response {
-                Ok(mut response) => crate::http::cookies::send_remaining(&mut response)
+                Ok(mut response) => crate::http::cookie::send_remaining(&mut response)
                     .await
                     .map(|()| response),
                 Err(error) => Err(error),
@@ -306,7 +307,7 @@ pub(crate) async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<d
     let mut future = pin!(future);
     poll_fn(|cx| {
         match catch_unwind(AssertUnwindSafe(|| {
-            let _catching = super::handler::panics::Catching::enter();
+            let _catching = crate::error::handler::panics::Catching::enter();
             future.as_mut().poll(cx)
         })) {
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),

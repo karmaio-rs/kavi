@@ -104,7 +104,7 @@ impl Actions for &[Action] {
 /// build one yourself. If an action is set twice, the later controller wins:
 ///
 /// ```rust
-/// use kavi::{controller, routing::{Resource, Router}};
+/// use kavi::{dispatch::controller, routing::{Resource, Router}};
 /// use kavi::http::Request;
 ///
 /// #[controller]
@@ -188,7 +188,7 @@ impl fmt::Debug for Resource {
 /// statement that registers the resource:
 ///
 /// ```rust
-/// use kavi::{controller, middleware, routing::{Action, Router, resource}};
+/// use kavi::{dispatch::{controller, middleware}, routing::{Action, Router, resource}};
 /// use kavi::{Error, dispatch::Next, http::{Request, Response}};
 ///
 /// #[middleware]
@@ -198,7 +198,7 @@ impl fmt::Debug for Resource {
 ///
 /// mod photos {
 ///     pub mod comments {
-///         use kavi::{controller, http::Request};
+///         use kavi::{dispatch::controller, http::Request};
 ///
 ///         #[controller]
 ///         pub async fn index(_request: &mut Request) -> &'static str { "Comments" }

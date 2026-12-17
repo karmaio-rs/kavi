@@ -10,14 +10,14 @@ use minijinja::{
 use super::{attributes, config::Views, dates};
 use crate::{
     context,
-    routing::{RouteParam, Values},
+    routing::{ArgValues, RouteArg},
 };
 
 /// The names of the framework's functions, to explain an error when view
 /// data with the same name hides one.
 pub(crate) const FUNCTIONS: &[&str] = &[
     "url",
-    "route",
+    "action",
     "attributes",
     "csp_nonce",
     "head",
@@ -48,7 +48,7 @@ pub(crate) fn register(environment: &mut Environment<'static>, views: &Views) {
 
     let app_url = views.app_url.trim_end_matches('/').to_owned();
     environment.add_function("url", move |path: &str| url(&app_url, path));
-    environment.add_function("route", route);
+    environment.add_function("action", action);
     environment.add_function("attributes", attributes::attributes);
     environment.add_function("csp_nonce", || super::csp_nonce().unwrap_or_default());
     environment.add_function("head", head);
@@ -80,21 +80,21 @@ fn url(app_url: &str, path: &str) -> String {
     crate::url::join_origin(&origin, path)
 }
 
-/// `route("posts::show", post, page=2)`: a link to the route whose
+/// `action("posts::show", post, page=2)`: a link to the route whose
 /// controller's path ends with the name. Positional values fill its
 /// parameters in order, and named values fill parameters by name or become
 /// the query string.
-fn route(name: &str, args: Rest<Value>, options: Kwargs) -> Result<String, Error> {
+fn action(name: &str, args: Rest<Value>, options: Kwargs) -> Result<String, Error> {
     let positional = args
         .iter()
-        .map(|value| Box::new(Param(value.clone())) as Box<dyn RouteParam>)
+        .map(|value| Box::new(Param(value.clone())) as Box<dyn RouteArg>)
         .collect();
     let mut named = Vec::new();
     for key in options.args() {
         let value: Value = options.get(key)?;
-        named.push((key.to_owned(), Box::new(Param(value)) as Box<dyn RouteParam>));
+        named.push((key.to_owned(), Box::new(Param(value)) as Box<dyn RouteArg>));
     }
-    crate::url::named(name, Values::from_parts(positional, named))
+    crate::url::action(name, ArgValues::from_parts(positional, named))
         .map(|uri| uri.to_string())
         .map_err(|error| helper_error(&error))
 }
@@ -103,8 +103,8 @@ fn route(name: &str, args: Rest<Value>, options: Kwargs) -> Result<String, Error
 /// it with the field the placeholder names, or with its `id`.
 struct Param(Value);
 
-impl RouteParam for Param {
-    fn to_route_param(&self) -> Cow<'_, str> {
+impl RouteArg for Param {
+    fn to_route_arg(&self) -> Cow<'_, str> {
         text(&self.0)
     }
 
@@ -149,7 +149,7 @@ mod session {
         value::{Enumerator, Kwargs, Object, ObjectRepr, Serde, Value},
     };
 
-    use crate::{http::Html, session::Errors, session::Session};
+    use crate::{http::Html, session::Session, validation::Errors};
 
     pub(super) fn register(environment: &mut Environment<'static>) {
         environment.add_function("csrf_token", || needed("csrf_token").map(|session| session.token()));

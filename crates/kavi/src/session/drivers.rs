@@ -10,7 +10,7 @@ use crate::{
     Error,
     config::AppConfig,
     crypt::Encrypter,
-    services::{Factory, Registrar},
+    service::{Factory, Registrar},
 };
 
 /// Where the configured driver keeps sessions, and the encrypter for their data.
@@ -58,7 +58,7 @@ impl SessionBackend {
 ///
 /// ```rust
 /// use jiff::SignedDuration;
-/// use kavi::{Error, services::Registrar, session::{Identity, SessionStore, Write}};
+/// use kavi::{Error, service::Registrar, session::{Identity, SessionStore, Write}};
 ///
 /// pub struct MemcachedStore;
 ///
@@ -72,7 +72,7 @@ impl SessionBackend {
 ///     // `write` and `destroy`...
 /// }
 ///
-/// #[kavi::singleton]
+/// #[kavi::service::singleton]
 /// async fn memcached_store() -> Result<MemcachedStore, Error> {
 ///     Ok(MemcachedStore)
 /// }
@@ -88,7 +88,7 @@ pub struct SessionDrivers<'r, 'a> {
 impl SessionDrivers<'_, '_> {
     /// Registers `factory`'s store as the driver `name`, case-insensitively.
     ///
-    /// `factory` is a `#[kavi::singleton]` or `#[kavi::shared]` factory whose
+    /// `factory` is a `#[kavi::service::singleton]` or `#[kavi::service::shared]` factory whose
     /// service implements [`SessionStore`]. It is registered only when
     /// `SESSION_DRIVER` names this driver.
     #[track_caller]

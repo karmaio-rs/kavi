@@ -221,7 +221,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
         let ty = dependency_type(argument, clone)?;
         let position = requirements.len();
         let resolved = names.fresh(&format!("__kavi_f{encoded}_service_{position}"));
-        requirements.push(quote_spanned!(ty.span()=> #path::services::Requirement::of::<#ty>()));
+        requirements.push(quote_spanned!(ty.span()=> #path::service::Requirement::of::<#ty>()));
         resolutions.push(quote_spanned!(ty.span()=> let #resolved = #injector.get::<#ty>(#position).await?;));
         services.push(if clone {
             quote_spanned!(ty.span()=> <#ty as ::core::clone::Clone>::clone(&*#resolved))
@@ -312,7 +312,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
         #(#lint_attributes)*
         #[automatically_derived]
         impl #path::dispatch::#handler_trait for #name {
-            const REQUIREMENTS: &'static [#path::services::Requirement] = &[#(#requirements),*];
+            const REQUIREMENTS: &'static [#path::service::Requirement] = &[#(#requirements),*];
             #exclusive
             #params
 
@@ -325,7 +325,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
                 &self,
                 #request_name: &mut #path::http::Request,
                 #next_parameter
-                #dependencies: #path::services::Dependencies<'_>,
+                #dependencies: #path::service::Dependencies<'_>,
             ) -> ::core::result::Result<#path::http::Response, #path::Error> {
                 #function
 

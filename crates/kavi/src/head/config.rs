@@ -5,7 +5,7 @@ use crate::{Error, config::AppConfig, http::StatusCode};
 
 /// The application's head layers, configured with
 /// [`Configuration::with_head`](crate::foundation::Configuration::with_head)
-/// and a provider's [`head`](crate::Provider::head) hook.
+/// and a provider's [`head`](crate::service::Provider::head) hook.
 ///
 /// Each call merges into what earlier calls set. Providers run first, so the
 /// application's settings win.

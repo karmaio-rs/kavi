@@ -1,14 +1,14 @@
 use crate::{
     Error,
     http::{Request, Response},
-    services::{Dependencies, Requirement},
+    service::{Dependencies, Requirement},
 };
 
 use super::{DispatchFuture, Next};
 
 /// Surrounds the remaining middleware and controller with before-and-after logic.
 ///
-/// Write middleware as functions with [`macro@crate::middleware`], which
+/// Write middleware as functions with [`macro@crate::dispatch::middleware`], which
 /// implements this trait for a type named after the function. Implementing it
 /// by hand is reserved for that macro.
 ///
@@ -16,7 +16,7 @@ use super::{DispatchFuture, Next};
 /// [`Next::try_run`]. After that await completes it can inspect the request
 /// again and modify the owned response. Returning without invoking Next
 /// short-circuits the chain; returning an [`Error`] hands it to the
-/// application's [`crate::ErrorHandler`], which renders it for the middleware
+/// application's [`crate::error::ErrorHandler`], which renders it for the middleware
 /// further out. Code after the downstream await does not run if dispatch
 /// panics or is dropped.
 #[allow(async_fn_in_trait)]

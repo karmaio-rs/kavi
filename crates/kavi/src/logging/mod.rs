@@ -30,7 +30,7 @@
 //! | Target | Level | What it logs |
 //! | --- | --- | --- |
 //! | `kavi::request` | `info` when `APP_ENV` is `local`, `debug` otherwise | Each finished request, with `status`, `duration_ms`, and the response body `bytes` sent |
-//! | `kavi::errors` | `error` | Each server error the error handler reports |
+//! | `kavi::error` | `error` | Each server error the error handler reports |
 //! | `kavi::kernel` | `info` | Starting, readiness, and stopping |
 //! | `kavi::server` | `info` and `debug` | The bundled server's address and failed connections |
 //!

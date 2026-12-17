@@ -1,9 +1,22 @@
-//! Logging the failures the application reports.
+//! Reporting and rendering the failures that reach the application.
+//!
+//! [`crate::Error`] is the framework's error type. This module holds the
+//! policy around it: the [`ErrorHandler`] that reports and renders failures,
+//! the statuses registered through [`ErrorConfig`], the [`HttpStatus`] trait
+//! and derive for application error types, and [`log()`], the default report.
 
-use crate::{Error, PanicError};
+pub(crate) mod failure;
+pub(crate) mod handler;
+
+pub use handler::{DefaultErrorHandler, ErrorConfig, ErrorHandler, HttpStatus, PanicError};
+pub use kavi_macros::HttpStatus;
+
+use crate::Error;
+
+pub(crate) use handler::panics::install_hook as install_panic_hook;
 
 /// The target of the line [`log`] writes.
-pub(crate) const TARGET: &str = "kavi::errors";
+pub(crate) const TARGET: &str = "kavi::error";
 
 /// Writes a failure to the log at the `error` level.
 ///
@@ -11,17 +24,17 @@ pub(crate) const TARGET: &str = "kavi::errors";
 /// fields record the source's `type`, the `location` where the failure was
 /// created (or, for a panic, where the panic occurred), and its `causes` below
 /// the source, when it has any. The default
-/// [`crate::ErrorHandler::report`] calls it for every server error; a handler
+/// [`ErrorHandler::report`] calls it for every server error; a handler
 /// replacing `report` calls it to keep the line:
 ///
 /// ```rust
-/// use kavi::{Error, ErrorHandler};
+/// use kavi::{Error, error::ErrorHandler};
 ///
 /// struct Alerting;
 ///
 /// impl ErrorHandler for Alerting {
 ///     fn report(&self, error: &Error) {
-///         kavi::errors::log(error);
+///         kavi::error::log(error);
 ///         // ...then alert the team.
 ///     }
 /// }

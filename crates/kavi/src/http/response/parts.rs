@@ -5,7 +5,7 @@ use std::error::Error as StdError;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 #[cfg(feature = "cookies")]
-use crate::http::cookies::{Cookie, Removal};
+use crate::http::cookie::{Cookie, Removal};
 use crate::{
     Error,
     http::{Response, response::IntoResponse},
@@ -29,7 +29,7 @@ use crate::{
 /// ```
 ///
 /// An invalid status, header name, or header value doesn't panic. It becomes
-/// an [`Error`] that the application's [`crate::ErrorHandler`] reports and
+/// an [`Error`] that the application's [`crate::error::ErrorHandler`] reports and
 /// renders when a controller or middleware returns the response.
 pub trait ResponseExt: IntoResponse + Sized {
     /// Sets the response's status, as a `(StatusCode, T)` tuple does.
@@ -228,7 +228,7 @@ impl<T> WithParts<T> {
         }
         #[cfg(feature = "cookies")]
         for cookie in cookies {
-            crate::http::cookies::queue(&mut response, cookie);
+            crate::http::cookie::queue(&mut response, cookie);
         }
         response
     }

@@ -1313,9 +1313,9 @@ pub fn finish_root<T: Decode>(partial: T::Partial) -> Result<T, InvalidInput> {
     }
 }
 
-/// Support for the code `#[derive(Input)]` writes.
-#[doc(hidden)]
-pub mod __private {
+/// Support for the code `#[derive(Input)]` writes, exported as
+/// `kavi::__private::decode`.
+pub(crate) mod generated {
     use serde::de::{IgnoredAny, MapAccess};
 
     use super::{Decode, Finish, Partial};

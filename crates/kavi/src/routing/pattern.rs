@@ -34,19 +34,36 @@ pub enum PatternError {
     InvalidCapture,
     /// A capture name is empty or contains a reserved character.
     #[error("invalid capture name {name:?}: names are nonempty and exclude '/', '*', ':', '?', and braces")]
-    InvalidName { name: String },
+    InvalidName {
+        /// The capture's name.
+        name: String,
+    },
     /// A capture's model field is not an identifier.
     #[error("invalid field {field:?} in capture {name:?}: name the field to find the model by, as in `{{post:slug}}`")]
-    InvalidField { name: String, field: String },
+    InvalidField {
+        /// The capture's name.
+        name: String,
+        /// The field as written.
+        field: String,
+    },
     /// A catch-all capture names a model field.
     #[error("catch-all capture {name:?} cannot name a field")]
-    CatchAllField { name: String },
+    CatchAllField {
+        /// The capture's name.
+        name: String,
+    },
     /// A catch-all capture is marked optional.
     #[error("catch-all capture {name:?} cannot be optional")]
-    OptionalCatchAll { name: String },
+    OptionalCatchAll {
+        /// The capture's name.
+        name: String,
+    },
     /// A capture name occurs more than once, including across groups.
     #[error("duplicate capture {name:?}")]
-    DuplicateCapture { name: String },
+    DuplicateCapture {
+        /// The capture's name.
+        name: String,
+    },
     /// Only one capture is allowed within a path segment.
     #[error("only one capture is allowed per path segment")]
     MultipleCaptures,
@@ -55,17 +72,30 @@ pub enum PatternError {
     NonterminalCatchAll,
     /// A domain is not a host name whose labels are literals or whole captures.
     #[error("invalid domain {domain:?}: {reason}")]
-    InvalidDomain { domain: String, reason: &'static str },
+    InvalidDomain {
+        /// The domain as written.
+        domain: String,
+        /// Why the domain is invalid.
+        reason: &'static str,
+    },
     /// An optional capture is not a whole segment at the end of the path.
     #[error("optional capture {name:?} must be a whole segment, followed only by other optional segments")]
-    NonterminalOptional { name: String },
+    NonterminalOptional {
+        /// The capture's name.
+        name: String,
+    },
     /// A constraint references no capture in the pattern.
     #[error("unknown capture {name:?}")]
-    UnknownCapture { name: String },
+    UnknownCapture {
+        /// The capture's name.
+        name: String,
+    },
     /// A full-value Rust regex could not be compiled.
     #[error("invalid constraint for {name:?}: {source}")]
     InvalidConstraint {
+        /// The capture's name.
         name: String,
+        /// Why the regex doesn't compile.
         #[source]
         source: regex::Error,
     },

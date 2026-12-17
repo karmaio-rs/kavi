@@ -1,4 +1,4 @@
-//! Values that fill a route's parameters when linking to it.
+//! ArgValues that fill a route's parameters when linking to it.
 //!
 //! A controller declares how its links are checked through
 //! [`crate::dispatch::Controller::Params`]: [`Untyped`] controllers take
@@ -44,7 +44,7 @@ pub enum ParamFields {
     NotStruct { ty: &'static str },
 }
 
-/// Links that take untyped forms: a single [`RouteParam`], a tuple of them
+/// Links that take untyped forms: a single [`RouteArg`], a tuple of them
 /// in parameter order, or `(name, value)` pairs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Untyped;
@@ -79,9 +79,9 @@ impl<P: Serialize + for<'de> Deserialize<'de> + 'static> ParamsKind for Typed<P>
 ///
 /// Implement it for your own types, such as models, to pass them directly, as
 /// in `url::route(users::show, &user)`.
-pub trait RouteParam {
+pub trait RouteArg {
     /// The value as it appears in the URL, before encoding.
-    fn to_route_param(&self) -> Cow<'_, str>;
+    fn to_route_arg(&self) -> Cow<'_, str>;
 
     /// The value for a capture that may name a field, as `{post:slug}` does.
     /// For a model, the value is that field; for other values, the value
@@ -89,50 +89,50 @@ pub trait RouteParam {
     #[doc(hidden)]
     fn __to_route_field(&self, field: Option<&str>) -> Result<Cow<'_, str>, String> {
         let _ = field;
-        Ok(self.to_route_param())
+        Ok(self.to_route_arg())
     }
 }
 
-macro_rules! display_route_param {
+macro_rules! display_route_arg {
     ($($ty:ty),* $(,)?) => {
-        $(impl RouteParam for $ty {
+        $(impl RouteArg for $ty {
             #[inline]
-            fn to_route_param(&self) -> Cow<'_, str> {
+            fn to_route_arg(&self) -> Cow<'_, str> {
                 Cow::Owned(self.to_string())
             }
         })*
     };
 }
 
-display_route_param!(
+display_route_arg!(
     u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool, char
 );
 
-impl RouteParam for str {
+impl RouteArg for str {
     #[inline]
-    fn to_route_param(&self) -> Cow<'_, str> {
+    fn to_route_arg(&self) -> Cow<'_, str> {
         Cow::Borrowed(self)
     }
 }
 
-impl RouteParam for String {
+impl RouteArg for String {
     #[inline]
-    fn to_route_param(&self) -> Cow<'_, str> {
+    fn to_route_arg(&self) -> Cow<'_, str> {
         Cow::Borrowed(self)
     }
 }
 
-impl RouteParam for Cow<'_, str> {
+impl RouteArg for Cow<'_, str> {
     #[inline]
-    fn to_route_param(&self) -> Cow<'_, str> {
+    fn to_route_arg(&self) -> Cow<'_, str> {
         Cow::Borrowed(self)
     }
 }
 
-impl<T: RouteParam + ?Sized> RouteParam for &T {
+impl<T: RouteArg + ?Sized> RouteArg for &T {
     #[inline]
-    fn to_route_param(&self) -> Cow<'_, str> {
-        (**self).to_route_param()
+    fn to_route_arg(&self) -> Cow<'_, str> {
+        (**self).to_route_arg()
     }
 
     #[inline]
@@ -142,10 +142,10 @@ impl<T: RouteParam + ?Sized> RouteParam for &T {
 }
 
 /// `None` leaves out an optional parameter, as an empty value does.
-impl<T: RouteParam> RouteParam for Option<T> {
+impl<T: RouteArg> RouteArg for Option<T> {
     #[inline]
-    fn to_route_param(&self) -> Cow<'_, str> {
-        self.as_ref().map_or(Cow::Borrowed(""), T::to_route_param)
+    fn to_route_arg(&self) -> Cow<'_, str> {
+        self.as_ref().map_or(Cow::Borrowed(""), T::to_route_arg)
     }
 
     #[inline]
@@ -156,20 +156,20 @@ impl<T: RouteParam> RouteParam for Option<T> {
 }
 
 /// A value kept until its capture says which of a model's fields fills it.
-type Value<'a> = Box<dyn RouteParam + 'a>;
+type Value<'a> = Box<dyn RouteArg + 'a>;
 
 /// Route parameters by position and by name.
 #[doc(hidden)]
 #[derive(Default)]
-pub struct Values<'a> {
+pub struct ArgValues<'a> {
     positional: Vec<Value<'a>>,
     named: Vec<(String, Value<'a>)>,
 }
 
-impl fmt::Debug for Values<'_> {
+impl fmt::Debug for ArgValues<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("Values")
+            .debug_struct("ArgValues")
             .field("positional", &self.positional.len())
             .field(
                 "named",
@@ -179,7 +179,7 @@ impl fmt::Debug for Values<'_> {
     }
 }
 
-impl<'a> Values<'a> {
+impl<'a> ArgValues<'a> {
     /// Creates values from positional values and named ones, such as a
     /// template's arguments.
     #[cfg(feature = "views")]
@@ -229,7 +229,7 @@ impl<'a> Values<'a> {
         let query = self
             .named
             .into_iter()
-            .map(|(name, value)| (name, value.to_route_param().into_owned()))
+            .map(|(name, value)| (name, value.to_route_arg().into_owned()))
             .collect();
         Ok(Resolved { values, query })
     }
@@ -251,22 +251,22 @@ impl Resolved {
     }
 }
 
-/// Values for a route's parameters, in a form the controller's [`ParamsKind`] allows.
+/// ArgValues for a route's parameters, in a form the controller's [`ParamsKind`] allows.
 ///
-/// Untyped controllers take `()`, a single [`RouteParam`], a tuple of two to
+/// Untyped controllers take `()`, a single [`RouteArg`], a tuple of two to
 /// six of them in parameter order, or arrays, slices, and vectors of
 /// `(name, value)` pairs. Typed controllers take their parameter struct, by
 /// value or by reference.
 pub trait RouteArgs<K: ParamsKind> {
     #[doc(hidden)]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a;
 }
 
-impl RouteArgs<Untyped> for Values<'_> {
+impl RouteArgs<Untyped> for ArgValues<'_> {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -276,18 +276,18 @@ impl RouteArgs<Untyped> for Values<'_> {
 
 impl RouteArgs<Untyped> for () {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError> {
-        Ok(Values::default())
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError> {
+        Ok(ArgValues::default())
     }
 }
 
-impl<T: RouteParam> RouteArgs<Untyped> for T {
+impl<T: RouteArg> RouteArgs<Untyped> for T {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
-        Ok(Values {
+        Ok(ArgValues {
             positional: vec![Box::new(self)],
             named: Vec::new(),
         })
@@ -296,14 +296,14 @@ impl<T: RouteParam> RouteArgs<Untyped> for T {
 
 macro_rules! tuple_route_args {
     ($($name:ident),+) => {
-        impl<$($name: RouteParam),+> RouteArgs<Untyped> for ($($name,)+) {
+        impl<$($name: RouteArg),+> RouteArgs<Untyped> for ($($name,)+) {
             #[allow(non_snake_case)]
-            fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+            fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
             where
                 Self: 'a,
             {
                 let ($($name,)+) = self;
-                Ok(Values {
+                Ok(ArgValues {
                     positional: vec![$(Box::new($name)),+],
                     named: Vec::new(),
                 })
@@ -318,8 +318,8 @@ tuple_route_args!(A, B, C, D);
 tuple_route_args!(A, B, C, D, E);
 tuple_route_args!(A, B, C, D, E, F);
 
-fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = (K, V)>) -> Values<'a> {
-    Values {
+fn named<'a, K: AsRef<str>, V: RouteArg + 'a>(pairs: impl IntoIterator<Item = (K, V)>) -> ArgValues<'a> {
+    ArgValues {
         positional: Vec::new(),
         named: pairs
             .into_iter()
@@ -328,9 +328,9 @@ fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = 
     }
 }
 
-impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for [(K, V); N] {
+impl<K: AsRef<str>, V: RouteArg, const N: usize> RouteArgs<Untyped> for [(K, V); N] {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -338,9 +338,9 @@ impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for [(K, V
     }
 }
 
-impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for Vec<(K, V)> {
+impl<K: AsRef<str>, V: RouteArg> RouteArgs<Untyped> for Vec<(K, V)> {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -348,9 +348,9 @@ impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for Vec<(K, V)> {
     }
 }
 
-impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for &[(K, V)] {
+impl<K: AsRef<str>, V: RouteArg> RouteArgs<Untyped> for &[(K, V)] {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -358,9 +358,9 @@ impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for &[(K, V)] {
     }
 }
 
-impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for &[(K, V); N] {
+impl<K: AsRef<str>, V: RouteArg, const N: usize> RouteArgs<Untyped> for &[(K, V); N] {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -368,9 +368,9 @@ impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteArgs<Untyped> for &[(K, 
     }
 }
 
-impl<K: AsRef<str>, V: RouteParam> RouteArgs<Untyped> for &Vec<(K, V)> {
+impl<K: AsRef<str>, V: RouteArg> RouteArgs<Untyped> for &Vec<(K, V)> {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -383,7 +383,7 @@ where
     Typed<P>: ParamsKind,
 {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -396,7 +396,7 @@ where
     Typed<P>: ParamsKind,
 {
     #[inline]
-    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    fn into_values<'a>(self) -> Result<ArgValues<'a>, UrlError>
     where
         Self: 'a,
     {
@@ -406,7 +406,7 @@ where
 
 /// Serializes a parameter struct's fields into named values, leaving out
 /// fields that serialize as `None`.
-fn typed_values<P: Serialize>(params: &P) -> Result<Values<'static>, UrlError> {
+fn typed_values<P: Serialize>(params: &P) -> Result<ArgValues<'static>, UrlError> {
     let invalid = |reason: String| UrlError::InvalidParameter {
         name: type_name::<P>().to_owned(),
         reason,

@@ -32,7 +32,7 @@ pub(crate) struct Matched {
 /// for the fallback, unmatched requests, and work that isn't a request.
 ///
 /// ```rust
-/// use kavi::{Error, context, controller};
+/// use kavi::{Error, context, dispatch::controller};
 /// use kavi::http::Request;
 ///
 /// #[controller]

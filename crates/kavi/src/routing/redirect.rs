@@ -11,7 +11,7 @@ use crate::{
     dispatch::Controller,
     http::{IntoResponse, Redirect, Request, Response, ResponseExt, StatusCode},
     routing::Untyped,
-    services::Dependencies,
+    service::Dependencies,
 };
 
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');

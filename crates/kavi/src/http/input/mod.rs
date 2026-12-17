@@ -3,7 +3,7 @@
 //! Input is always read into a struct that derives [`Input`]:
 //!
 //! ```rust
-//! use kavi::{Error, controller, http::{Request, RequestExt, input::Input}};
+//! use kavi::{Error, dispatch::controller, http::{Request, RequestExt, input::Input}};
 //!
 //! #[derive(Input)]
 //! struct NewPost {

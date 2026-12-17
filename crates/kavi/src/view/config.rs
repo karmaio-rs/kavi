@@ -25,7 +25,7 @@ pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>
 ///
 /// The application receives it in
 /// [`Configuration::with_views`](crate::foundation::Configuration::with_views),
-/// and a package's provider in [`Provider::views`](crate::Provider::views).
+/// and a package's provider in [`Provider::views`](crate::service::Provider::views).
 /// Providers run first, in order, then the application.
 ///
 /// ```rust

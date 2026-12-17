@@ -11,6 +11,16 @@ use crate::{
 /// A route file: a function that registers routes, such as `web::routes`.
 type FileRoutes = Box<dyn FnOnce(&mut Router)>;
 
+/// The route file a route was declared in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RouteFile {
+    /// The `web` file, wrapped in the `web` middleware group.
+    Web,
+    /// The `api` file, wrapped in the `api` middleware group and prefix.
+    Api,
+}
+
 /// The application's route files, which
 /// [`crate::foundation::Configuration::with_routing`] passes to its closure.
 ///
@@ -38,16 +48,6 @@ type FileRoutes = Box<dyn FnOnce(&mut Router)>;
 ///
 /// Each worker runs the closure, so the route files and middleware groups are
 /// built on every worker and need not be `Send`.
-/// The route file a route was declared in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RouteFile {
-    /// The `web` file, wrapped in the `web` middleware group.
-    Web,
-    /// The `api` file, wrapped in the `api` middleware group and prefix.
-    Api,
-}
-
 pub struct Routing {
     web: Vec<FileRoutes>,
     api: Vec<FileRoutes>,

@@ -2,23 +2,23 @@ use std::borrow::Cow;
 
 use encoding_rs::Encoding;
 
-pub const DEFAULT_PER_FIELD_SIZE_LIMIT: u64 = u64::MAX;
-pub const DEFAULT_HEADERS_SIZE_LIMIT: u64 = 64 * 1024;
+pub(super) const DEFAULT_PER_FIELD_SIZE_LIMIT: u64 = u64::MAX;
+pub(super) const DEFAULT_HEADERS_SIZE_LIMIT: u64 = 64 * 1024;
 
 // Default limit for preamble bytes (data before the first boundary). Applied
 // by the parser and configurable through `SizeLimit::preamble`.
-pub const DEFAULT_PREAMBLE_SIZE_LIMIT: u64 = 32 * 1024;
+pub(super) const DEFAULT_PREAMBLE_SIZE_LIMIT: u64 = 32 * 1024;
 
-pub const MAX_HEADERS: usize = 32;
-pub const MAX_BOUNDARY_PADDING: usize = 64 * 1024;
-pub const BOUNDARY_EXT: &str = "--";
+pub(super) const MAX_HEADERS: usize = 32;
+pub(super) const MAX_BOUNDARY_PADDING: usize = 64 * 1024;
+pub(super) const BOUNDARY_EXT: &str = "--";
 #[allow(dead_code)]
-pub const LF: &str = "\n";
-pub const CRLF: &str = "\r\n";
-pub const CRLF_CRLF: &str = "\r\n\r\n";
+pub(super) const LF: &str = "\n";
+pub(super) const CRLF: &str = "\r\n";
+pub(super) const CRLF_CRLF: &str = "\r\n\r\n";
 
 #[derive(PartialEq, Eq)]
-pub enum ContentDispositionAttr {
+pub(super) enum ContentDispositionAttr {
     Name,
     FileName,
 }
@@ -173,7 +173,7 @@ impl ContentDispositionAttr {
     /// Some older clients may not quote the name or filename, so we allow them.
     /// Legacy percent-encoding in `filename` is decoded before returning;
     /// percent signs in field names are preserved literally.
-    pub fn extract_from<'h>(&self, header: &'h [u8]) -> Option<Cow<'h, str>> {
+    pub(super) fn extract_from<'h>(&self, header: &'h [u8]) -> Option<Cow<'h, str>> {
         if self == &Self::FileName
             && let Some(value) = self.extract_extended_from(header)
         {

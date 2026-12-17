@@ -13,7 +13,7 @@ pub(crate) struct FlashedErrors {
 
 /// The field errors of one form, flashed by its last failed submission.
 ///
-/// [`Session::errors`](super::Session::errors) returns it. It's empty when
+/// [`Session::errors`](crate::session::Session::errors) returns it. It's empty when
 /// the last request didn't fail validation, or failed for another form.
 #[derive(Clone, Debug, Default)]
 pub struct Errors {

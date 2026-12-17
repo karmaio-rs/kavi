@@ -3,7 +3,7 @@ use crate::{
     session::{RequestForgeryOptions, prevent_request_forgery, start_session},
 };
 
-use super::{CookieOptions, encrypt_cookies};
+use crate::http::cookie::{CookieOptions, encrypt_cookies};
 
 /// Settings for the [`web`] group.
 #[derive(Clone, Debug, Default)]
@@ -40,7 +40,10 @@ impl WebOptions {
 /// ```rust
 /// use kavi::{
 ///     Application,
-///     http::middleware::{CookieOptions, WebOptions, web},
+///     http::{
+///         cookie::CookieOptions,
+///         middleware::{WebOptions, web},
+///     },
 ///     session::RequestForgeryOptions,
 /// };
 ///

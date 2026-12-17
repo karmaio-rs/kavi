@@ -40,7 +40,7 @@ pub(crate) const ERRORS: &str = "_errors";
 /// [`Session::errors`](crate::session::Session::errors).
 ///
 /// The default error handler calls it. An application's own handler that
-/// replaces [`render`](crate::foundation::ErrorHandler::render) calls it to
+/// replaces [`render`](crate::error::ErrorHandler::render) calls it to
 /// keep the behavior:
 ///
 /// ```rust,ignore
@@ -71,7 +71,7 @@ fn redirect(errors: &InvalidInput, request: &Request) -> Option<Response> {
             .and_then(|context| context.get::<ReadForm>())
             .and_then(|read| read.0)
     });
-    let flashed = crate::session::FlashedErrors {
+    let flashed = crate::validation::FlashedErrors {
         form: form.map(str::to_owned),
         errors: errors.clone(),
     };

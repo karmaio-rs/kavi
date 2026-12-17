@@ -29,7 +29,6 @@
 
 mod config;
 pub(crate) mod drivers;
-mod errors;
 pub(crate) mod flash;
 mod forgery;
 mod middleware;
@@ -43,8 +42,6 @@ use serde_json::{Map, Value};
 
 pub use config::{Lottery, SessionConfig, SessionDriver};
 pub use drivers::{SessionDrivers, UnknownDriver};
-pub use errors::Errors;
-pub(crate) use errors::FlashedErrors;
 pub use forgery::{RequestForgeryOptions, TokenMismatch, csrf_token, prevent_request_forgery};
 pub use middleware::{CookieTooLarge, start_session};
 pub use store::{Identity, MemoryStore, SessionStore};
@@ -338,9 +335,9 @@ impl Session {
     ///
     /// The errors are those of forms without a name. Read a named form's,
     /// from `#[input(form = "login")]`, with `errors().form("login")`.
-    pub fn errors(&self) -> Errors {
-        let flashed = self.get::<FlashedErrors>(crate::validation::ERRORS);
-        Errors::new(flashed, None)
+    pub fn errors(&self) -> crate::validation::Errors {
+        let flashed = self.get::<crate::validation::FlashedErrors>(crate::validation::ERRORS);
+        crate::validation::Errors::new(flashed, None)
     }
 
     /// Returns the session of the current request, or `None` without one or

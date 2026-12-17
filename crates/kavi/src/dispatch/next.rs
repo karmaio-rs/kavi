@@ -1,6 +1,6 @@
 use crate::{
     Error,
-    foundation::Errors,
+    error::ErrorConfig,
     http::{Request, Response},
 };
 
@@ -19,7 +19,7 @@ pub struct Next<'a> {
     middleware: &'a [Box<dyn ErasedMiddleware>],
     chain: &'a [usize],
     terminal: Terminal<'a>,
-    errors: &'a Errors,
+    errors: &'a ErrorConfig,
 }
 
 pub(crate) enum Terminal<'a> {
@@ -35,7 +35,7 @@ impl<'a> Next<'a> {
         middleware: &'a [Box<dyn ErasedMiddleware>],
         chain: &'a [usize],
         terminal: Terminal<'a>,
-        errors: &'a Errors,
+        errors: &'a ErrorConfig,
     ) -> Self {
         Self {
             middleware,

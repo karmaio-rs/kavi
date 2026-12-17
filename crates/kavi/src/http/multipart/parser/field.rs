@@ -8,7 +8,7 @@ use super::{
 };
 
 /// A single field that borrows its parser until it is dropped.
-pub struct Field<'a> {
+pub(crate) struct Field<'a> {
     state: &'a mut MultipartState,
     done: bool,
     headers: http::HeaderMap,
@@ -36,32 +36,32 @@ impl<'a> Field<'a> {
     }
 
     /// Returns the declared field name.
-    pub fn name(&self) -> Option<&str> {
+    pub(crate) fn name(&self) -> Option<&str> {
         self.content_disposition.field_name.as_deref()
     }
 
     /// Returns the untrusted original filename.
-    pub fn file_name(&self) -> Option<&str> {
+    pub(crate) fn file_name(&self) -> Option<&str> {
         self.content_disposition.file_name.as_deref()
     }
 
     /// Returns the declared field content type.
-    pub fn content_type(&self) -> Option<&mime::Mime> {
+    pub(crate) fn content_type(&self) -> Option<&mime::Mime> {
         self.content_type.as_ref()
     }
 
     /// Returns field headers.
-    pub fn headers(&self) -> &http::HeaderMap {
+    pub(crate) fn headers(&self) -> &http::HeaderMap {
         &self.headers
     }
 
     /// Returns the field's index in the multipart stream.
-    pub fn index(&self) -> usize {
+    pub(crate) fn index(&self) -> usize {
         self.idx
     }
 
     /// Reads the next data chunk without collecting the entire field.
-    pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
+    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>> {
         if self.state.stage == StreamingStage::Failed {
             return Err(Error::Terminated);
         }
@@ -104,7 +104,7 @@ impl<'a> Field<'a> {
     }
 
     /// Collects the field's remaining bytes.
-    pub async fn bytes(mut self) -> Result<Bytes> {
+    pub(crate) async fn bytes(mut self) -> Result<Bytes> {
         let mut buf = BytesMut::new();
         loop {
             karmaio::runtime::coop::consume_budget().await;

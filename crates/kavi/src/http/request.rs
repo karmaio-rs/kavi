@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use http::uri::Scheme;
 use serde::de::DeserializeOwned;
 use std::net::{IpAddr, SocketAddr};
@@ -14,7 +15,6 @@ use crate::{
 
 use super::{
     Body, Request, Uri, accept,
-    body::Bytes,
     extract::{FromRequestBody, FromRequestHead, ParamError, ParamsError},
     input::{self, Input, JsonInput},
     metadata::RequestMetadata,
@@ -255,8 +255,13 @@ pub trait RequestExt {
     /// or [`ParamError::Mismatch`] when `T` can't hold one value.
     fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError>;
 
-    /// Deserializes all of the route's parameters into `T`, as the
-    /// [`super::extract::Params`] extractor does.
+    /// Deserializes all of the route's parameters into `T`.
+    ///
+    /// `T` may be one value, a tuple in parameter order, or a struct whose
+    /// fields name the parameters. Domain parameters come before path
+    /// parameters. A trailing optional parameter the request left out is
+    /// absent, so deserialize it into an `Option`. Values are decoded by the
+    /// router and are never interpreted as query-string syntax.
     ///
     /// For a controller with `#[controller(params = T)]`, this reads its
     /// parameter struct: `let ShowPost { post } = request.params()?;`.
@@ -365,7 +370,7 @@ pub trait RequestExt {
     /// already loaded. [`content`](Self::content) is never transformed.
     ///
     /// ```rust
-    /// use kavi::{dispatch::Next, http::{Request, RequestExt, Response}, middleware};
+    /// use kavi::{dispatch::{Next, middleware}, http::{Request, RequestExt, Response}};
     ///
     /// #[middleware]
     /// async fn lowercase_emails(request: &mut Request, next: Next<'_>) -> Response {
@@ -380,7 +385,7 @@ pub trait RequestExt {
     /// Returns the value of a request cookie, or `None` when the browser
     /// didn't send it.
     ///
-    /// Behind [`encrypt_cookies`](crate::http::middleware::encrypt_cookies),
+    /// Behind [`encrypt_cookies`](crate::http::cookie::encrypt_cookies),
     /// the value is decrypted, and a value that fails to decrypt, such as one
     /// a visitor changed, is `None`. Cookies the response sends aren't
     /// visible here. When the browser sends a name more than once, the first
@@ -684,7 +689,7 @@ impl RequestExt for Request {
     #[cfg(feature = "cookies")]
     #[inline]
     fn cookie(&self, name: &str) -> Option<String> {
-        super::cookies::read(self, name)
+        super::cookie::read(self, name)
     }
 
     #[cfg(feature = "session")]

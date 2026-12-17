@@ -15,6 +15,9 @@ use crate::http::{
 };
 use crate::validation::message::{Message, humanize};
 
+/// How many fields reading input records messages for, at most.
+pub(crate) const MAX_FAILED_FIELDS: usize = 1_000;
+
 /// Input that doesn't fit its type, with messages by field path.
 ///
 /// Reading the body with [`parse`](crate::http::RequestExt::parse) or
@@ -38,9 +41,6 @@ use crate::validation::message::{Message, humanize};
 ///     InvalidInput::new().with("email", "That email address is already taken.").into()
 /// }
 /// ```
-/// How many fields reading input records messages for, at most.
-pub(crate) const MAX_FAILED_FIELDS: usize = 1_000;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InvalidInput {
     fields: Vec<(String, Vec<String>)>,
@@ -268,7 +268,7 @@ pub enum InputError {
     TooLarge(#[from] BodyLimitExceeded),
     /// The body couldn't be read, or was larger than its ceiling.
     #[error("the body couldn't be read: {0}")]
-    Read(#[from] CollectError<crate::http::body::Error>),
+    Read(#[from] CollectError<crate::http::body::BodyError>),
     /// The multipart body couldn't be parsed or read.
     #[error(transparent)]
     Multipart(#[from] MultipartError),

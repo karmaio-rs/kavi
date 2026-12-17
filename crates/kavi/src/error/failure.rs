@@ -25,11 +25,11 @@ use crate::http::extract::TypedHeaderError;
 /// The conversion records the caller's location for reports. Framework
 /// failures, such as a malformed JSON body, carry their own status. Other
 /// sources respond with `500 Internal Server Error` unless the application maps
-/// their type with [`crate::foundation::Configuration::error_status`] or
-/// [`crate::foundation::Configuration::map_error_status`]. A status chosen explicitly
+/// their type with [`ErrorConfig::status`](crate::error::ErrorConfig::status) or
+/// [`ErrorConfig::map`](crate::error::ErrorConfig::map). A status chosen explicitly
 /// with a constructor such as [`Self::with_status`] is never replaced.
 ///
-/// A returned `Error` reaches the application's [`crate::ErrorHandler`], which
+/// A returned `Error` reaches the application's [`crate::error::ErrorHandler`], which
 /// decides whether to report it and renders it. Middleware then receive that
 /// rendered response. The default rendering is a JSON body with a `message`
 /// field. The explicit public message is rendered at any status. Without one,

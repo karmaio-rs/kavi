@@ -2,19 +2,19 @@ use crate::{
     Error,
     http::{IntoResponse, Request, Response},
     routing::{ParamsKind, Untyped},
-    services::{Dependencies, Requirement},
+    service::{Dependencies, Requirement},
 };
 
 use super::DispatchFuture;
 
 /// Handles a borrowed request, resolving the services it declares.
 ///
-/// Write controllers as functions with [`macro@crate::controller`], which
+/// Write controllers as functions with [`macro@crate::dispatch::controller`], which
 /// implements this trait for a unit struct named after the function. That name
 /// is what you register and what identifies the route:
 ///
 /// ```rust
-/// use kavi::{Error, controller};
+/// use kavi::{Error, dispatch::controller};
 /// use kavi::http::{Json, Request, RequestExt};
 ///
 /// #[controller]
@@ -30,7 +30,7 @@ use super::DispatchFuture;
 /// The application owns the request throughout dispatch. A controller may read
 /// or modify its head and consume its body through [`crate::http::RequestExt`],
 /// and returns an owned response, or an [`Error`] that the application's
-/// [`crate::ErrorHandler`] reports and renders before it returns through
+/// [`crate::error::ErrorHandler`] reports and renders before it returns through
 /// middleware. Calls can borrow the controller, request, and services across
 /// await points without Send or Sync requirements.
 ///

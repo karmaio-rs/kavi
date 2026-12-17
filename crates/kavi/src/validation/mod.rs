@@ -39,6 +39,8 @@
 //! form is redirected back to it, with the errors and its input flashed to
 //! the session; see [`respond`].
 
+#[cfg(feature = "session")]
+mod errors;
 pub(crate) mod message;
 mod respond;
 pub mod rules;
@@ -54,6 +56,10 @@ use std::{
     },
 };
 
+#[cfg(feature = "session")]
+pub use errors::Errors;
+#[cfg(feature = "session")]
+pub(crate) use errors::FlashedErrors;
 pub use message::Message;
 #[cfg(feature = "session")]
 pub(crate) use respond::ERRORS;

@@ -7,7 +7,7 @@
 //! [`extract`] contains extractor traits, values, and their typed errors;
 //! [`response`] contains response types implementing [`IntoResponse`], and
 //! [`sse`] sends server-sent events. Streaming messages
-//! use [`Body`]. With the `cookies` feature, [`cookies`] reads request
+//! use [`Body`]. With the `cookies` feature, [`cookie`] reads request
 //! cookies and sends response cookies.
 //! [`multipart`] provides streaming form uploads with typed errors and limits.
 //! With the `typed-headers` feature, `extract::TypedHeader` decodes headers
@@ -30,7 +30,7 @@
 
 pub mod body;
 #[cfg(feature = "cookies")]
-pub mod cookies;
+pub mod cookie;
 pub mod extract;
 pub(crate) mod html;
 pub mod input;
@@ -62,7 +62,6 @@ pub type Response = http::Response<Body>;
 pub use http::request::{Builder as RequestBuilder, Parts as RequestParts};
 pub use http::response::{Builder as ResponseBuilder, Parts as ResponseParts};
 
-pub use crate::routing::RouteParams;
 pub use body::Body;
 pub use extract::Json;
 pub use metadata::MetadataError;

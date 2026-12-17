@@ -16,7 +16,7 @@ use tracing_subscriber::{
 };
 
 use super::REQUEST_TARGET;
-use crate::{context::Context, errors};
+use crate::{context::Context, error};
 
 /// Writes a line's time as RFC 3339 in UTC, to the microsecond.
 fn now() -> impl fmt::Display {
@@ -330,7 +330,7 @@ pub(super) fn work_span(metadata: &Metadata<'_>) -> Option<&'static WorkSpan> {
 /// The JSON format: one object per line.
 ///
 /// ```json
-/// {"time":"2026-12-16T01:34:45.210307Z","level":"error","message":"…","target":"kavi::errors",
+/// {"time":"2026-12-16T01:34:45.210307Z","level":"error","message":"…","target":"kavi::error",
 ///  "error":{"type":"…","location":"src/http/reports.rs:10:13","causes":["…"]},
 ///  "request":{"id":"…","method":"GET","path":"/reports","route":"/reports"},
 ///  "fields":{"order_id":7},"context":{"tenant":"acme"}}
@@ -362,7 +362,7 @@ where
         let mut fields = event_fields(event);
         let message = fields.remove("message").unwrap_or_else(|| Value::String(String::new()));
         let mut error = Map::new();
-        if metadata.target() == errors::TARGET {
+        if metadata.target() == error::TARGET {
             for key in ["type", "location", "causes"] {
                 if let Some(value) = fields.remove(key) {
                     error.insert(key.into(), value);
@@ -463,7 +463,7 @@ impl Line {
 fn event_fields(event: &Event<'_>) -> Map<String, Value> {
     let mut fields = EventFields(Map::new());
     event.record(&mut fields);
-    if event.metadata().target() == errors::TARGET
+    if event.metadata().target() == error::TARGET
         && let Some(causes) = fields.0.get_mut("causes")
         && let Some(list) = causes.as_str().and_then(|text| serde_json::from_str(text).ok())
     {

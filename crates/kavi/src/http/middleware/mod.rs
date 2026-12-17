@@ -1,4 +1,4 @@
-//! Built-in HTTP middleware, each an [`macro@crate::middleware`] function.
+//! Built-in HTTP middleware, each an [`macro@crate::dispatch::middleware`] function.
 //!
 //! Configuration is a parameter: plain values, or `*Options` types whose
 //! validating builders return `Result` inside the configuration hooks.
@@ -14,8 +14,6 @@
 //! transmission and connection admission.
 
 mod cache;
-#[cfg(feature = "cookies")]
-mod cookie_encryption;
 mod cross_origin;
 mod hosts;
 mod input;
@@ -31,8 +29,6 @@ mod web;
 
 pub use crate::http::body::BodyLimitExceeded;
 pub use cache::{CacheOptions, cache_headers};
-#[cfg(feature = "cookies")]
-pub use cookie_encryption::{CookieOptions, encrypt_cookies};
 pub use cross_origin::{CorsOptions, CorsOptionsBuilder, CorsOptionsError, cors};
 pub use hosts::{HostsOptions, trusted_hosts};
 #[cfg(feature = "session")]

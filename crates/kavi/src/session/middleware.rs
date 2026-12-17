@@ -22,7 +22,7 @@ use crate::{
     dispatch::Next,
     http::{
         Request, RequestExt, Response,
-        cookies::{self, Cookie, Defaults},
+        cookie::{self, Cookie, Defaults},
     },
 };
 
@@ -61,7 +61,7 @@ pub async fn start_session(
     request: &mut Request,
     next: Next<'_>,
 ) -> Result<Response, Error> {
-    let incoming = cookies::raw(request, &config.cookie);
+    let incoming = cookie::raw(request, &config.cookie);
     let session = backend.start(incoming, config).await?;
     let context = context::current()?;
     context.insert(session.clone());

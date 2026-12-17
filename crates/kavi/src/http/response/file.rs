@@ -519,7 +519,7 @@ fn resolve(path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_owned();
     }
-    crate::paths::base(path).unwrap_or_else(|_| path.to_owned())
+    crate::config::paths::base(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Removes a file when the response body that owns it is dropped.

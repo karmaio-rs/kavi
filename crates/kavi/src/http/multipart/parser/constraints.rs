@@ -13,7 +13,7 @@ use super::size_limit::SizeLimit;
 ///
 #[derive(Debug)]
 #[must_use]
-pub struct Constraints {
+pub(crate) struct Constraints {
     pub(crate) field_count: usize,
     pub(crate) size_limit: SizeLimit,
     pub(crate) allowed_fields: Option<HashSet<String>>,
@@ -21,12 +21,12 @@ pub struct Constraints {
 
 impl Constraints {
     /// Creates a set of rules with default behaviour.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Applies rules on field's content length.
-    pub fn size_limit(self, size_limit: SizeLimit) -> Self {
+    pub(crate) fn size_limit(self, size_limit: SizeLimit) -> Self {
         Self {
             size_limit,
             field_count: self.field_count,
@@ -35,7 +35,7 @@ impl Constraints {
     }
 
     /// Sets the maximum number of fields, including empty fields.
-    pub fn field_count(mut self, limit: usize) -> Self {
+    pub(crate) fn field_count(mut self, limit: usize) -> Self {
         self.field_count = limit;
         self
     }
@@ -43,7 +43,7 @@ impl Constraints {
     /// Specify which fields should be allowed, for any unknown field, the
     /// [`next_field`](super::Multipart::next_field) will throw an error.
     #[allow(dead_code)] // Retained from Multra for future internal configuration.
-    pub fn allowed_fields<N: Into<String>>(self, allowed_fields: Vec<N>) -> Self {
+    pub(crate) fn allowed_fields<N: Into<String>>(self, allowed_fields: Vec<N>) -> Self {
         let allowed_fields = allowed_fields.into_iter().map(Into::into).collect();
 
         Self {

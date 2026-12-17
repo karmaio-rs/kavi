@@ -62,6 +62,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let labels: Vec<String> = fields.iter().map(Field::label_text).collect();
 
     let d = quote!(#path::http::input::decode);
+    let dp = quote!(#path::__private::decode);
     let v = quote!(#path::validation);
     let fields_ty = format_ident!("__KaviFields{}", name, span = Span::mixed_site());
 
@@ -80,22 +81,22 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let keys = std::iter::once(&field.wire).chain(&field.aliases);
         arms.push(quote! {
             #(#cfg)*
-            #(#keys)|* => { self.#ident = #d::__private::next_value(map)?; }
+            #(#keys)|* => { self.#ident = #dp::next_value(map)?; }
         });
     }
     let unknown_decl = container
         .deny_unknown
         .then(|| quote!(__kavi_unknown: ::std::vec::Vec<::std::string::String>,));
     let unknown_arm = if container.deny_unknown {
-        quote!(_ => { #d::__private::skip_value(map)?; self.__kavi_unknown.push(key); })
+        quote!(_ => { #dp::skip_value(map)?; self.__kavi_unknown.push(key); })
     } else {
-        quote!(_ => { #d::__private::skip_value(map)?; })
+        quote!(_ => { #dp::skip_value(map)?; })
     };
     let unknown_report = container.deny_unknown.then(|| {
         quote! {
             for key in &__kavi_fields.__kavi_unknown {
                 __kavi_failed = true;
-                #d::__private::unknown_field(__kavi_field, key);
+                #dp::unknown_field(__kavi_field, key);
             }
         }
     });
@@ -127,18 +128,18 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let wire = &field.wire;
         let buffer = field.buffer();
         let fallback = container.lenient.then(|| {
-            let fallback = field.fallback(&d, &container);
+            let fallback = field.fallback(&container);
             quote! {
                 if let ::core::option::Option::Some(__kavi_fallback) = #fallback {
                     #ident = ::core::option::Option::Some(__kavi_fallback);
-                    #buffer = #d::__private::InvalidInput::new();
+                    #buffer = #dp::InvalidInput::new();
                 }
             }
         });
         quote! {
             #(#cfg)*
             {
-                #buffer.extend(__kavi_rule_errors.take_under(&#d::__private::join(__kavi_field.path(), #wire)));
+                #buffer.extend(__kavi_rule_errors.take_under(&#dp::join(__kavi_field.path(), #wire)));
                 if !#buffer.is_empty() {
                     #fallback
                     __kavi_failed |= !#buffer.is_empty();
@@ -216,13 +217,13 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         quote! {
             #(#cfg)*
             if <#ty as #d::Decode>::CHECKS {
-                #d::Decode::check(&self.#ident, request, &#d::__private::join(path, #wire)).await?;
+                #d::Decode::check(&self.#ident, request, &#dp::join(path, #wire)).await?;
             }
         }
     });
     let own_check = container.check.as_ref().map(|check| {
         quote! {
-            #d::__private::nest(
+            #dp::nest(
                 (#check)(self, request).await.map_err(::core::convert::Into::<#path::Error>::into),
                 path,
             )?;
@@ -325,7 +326,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     D: #path::__private::serde::Deserializer<'de>,
                 {
                     let partial = <#d::StructPartial<#fields_ty> as #path::__private::serde::Deserialize<'de>>::deserialize(deserializer)?;
-                    #d::__private::finish_root::<Self>(partial)
+                    #dp::finish_root::<Self>(partial)
                         .map_err(<D::Error as #path::__private::serde::de::Error>::custom)
                 }
             }
@@ -751,11 +752,13 @@ impl Field {
 
     /// The value a lenient field falls back to when its value fails: its
     /// default, or what the field is when the input leaves it out.
-    fn fallback(&self, d: &TokenStream, container: &Container) -> TokenStream {
+    fn fallback(&self, container: &Container) -> TokenStream {
+        let path = &container.path;
+        let dp = quote!(#path::__private::decode);
         let ty = &self.ty;
         match self.default_value(container) {
             Some(default) => quote!(::core::option::Option::Some(#default)),
-            None if self.decodes() => quote!(#d::__private::fallback::<#ty>()),
+            None if self.decodes() => quote!(#dp::fallback::<#ty>()),
             None => quote!(::core::option::Option::None),
         }
     }
@@ -770,6 +773,8 @@ impl Field {
     }
 
     fn finish_code(&self, d: &TokenStream, v: &TokenStream, container: &Container) -> TokenStream {
+        let path = &container.path;
+        let dp = quote!(#path::__private::decode);
         let cfg = &self.cfg;
         let ident = &self.ident;
         let ty = &self.ty;
@@ -818,7 +823,7 @@ impl Field {
         });
         quote! {
             #(#cfg)*
-            let mut #buffer = #d::__private::InvalidInput::new();
+            let mut #buffer = #dp::InvalidInput::new();
             #(#cfg)*
             let mut #ident: ::core::option::Option<#ty> = {
                 let __kavi_partial = __kavi_fields.#ident;

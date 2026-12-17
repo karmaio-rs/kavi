@@ -40,60 +40,86 @@ pub enum RouteProblem {
     /// A path or constraint is malformed.
     #[error("invalid route pattern {path:?} at {location}: {source}")]
     Pattern {
+        /// The route's path, as declared.
         path: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
+        /// Why the pattern is invalid.
         #[source]
         source: super::PatternError,
     },
     /// Two declarations for one method can't be told apart.
     #[error("conflicting {method} pattern {path:?} at {second}, previously registered at {first}")]
     Conflict {
+        /// The route's path, as declared.
         path: String,
+        /// The method registered twice.
         method: Method,
+        /// Where the first declaration is.
         first: &'static Location<'static>,
+        /// Where the later declaration is.
         second: &'static Location<'static>,
     },
     /// A method is registered twice for one path.
     #[error("duplicate {method} on {path:?} at {second}, previously registered at {first}")]
     DuplicateMethod {
+        /// The route's path, as declared.
         path: String,
+        /// The method registered twice.
         method: Method,
+        /// Where the first declaration is.
         first: &'static Location<'static>,
+        /// Where the later declaration is.
         second: &'static Location<'static>,
     },
     /// A route registers no methods.
     #[error("no methods registered on {path:?} at {location}")]
     EmptyRoute {
+        /// The route's path, as declared.
         path: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
     },
     /// A resource's name or settings are invalid.
     #[error("invalid resource {name:?} at {location}: {reason}")]
     InvalidResource {
+        /// The resource's name.
         name: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
+        /// Why the declaration is invalid.
         reason: String,
     },
     /// A controller's parameter type doesn't match its route's captures.
     #[error("`{handler}` at {location} declares parameters that don't match {path:?}: {reason}")]
     Params {
+        /// The route's path, as declared.
         path: String,
+        /// The controller's path.
         handler: &'static str,
+        /// Where the route was declared.
         location: &'static Location<'static>,
+        /// Why the declaration is invalid.
         reason: String,
     },
     /// A redirect's destination doesn't fit its route.
     #[error("redirect from {path:?} to {to:?} at {location}: {reason}")]
     Redirect {
+        /// The route's path, as declared.
         path: String,
+        /// The redirect's destination.
         to: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
+        /// Why the declaration is invalid.
         reason: String,
     },
     /// A group prefix contains a catch-all or optional capture, which must end a path.
     #[error("group prefix {path:?} at {location} contains a capture that must end the path")]
     TerminalPrefix {
+        /// The route's path, as declared.
         path: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
     },
     /// A route's, group's, or resource's head metadata can't render, such as
@@ -101,8 +127,11 @@ pub enum RouteProblem {
     #[cfg(feature = "views")]
     #[error("invalid head metadata for {path:?} at {location}: {reason}")]
     Head {
+        /// The route's path, as declared.
         path: String,
+        /// Where the route was declared.
         location: &'static Location<'static>,
+        /// Why the declaration is invalid.
         reason: String,
     },
     /// A controller or middleware needs a service nothing registers.
@@ -159,40 +188,87 @@ impl fmt::Display for ProblemList<'_> {
 pub enum UrlError {
     /// No controller's path ends with this name.
     #[error("no route is handled by a controller named `{name}`{}", suggest(.suggestion.as_deref()))]
-    UnknownRoute { name: String, suggestion: Option<String> },
+    UnknownRoute {
+        /// The name that was looked up.
+        name: String,
+        /// A controller whose path ends with the name's last segment, if any.
+        suggestion: Option<String>,
+    },
     /// Controllers on several routes end with this name.
     #[error("`{name}` could name {}; write more of the controller's path", candidates.join(", "))]
-    AmbiguousName { name: String, candidates: Vec<String> },
+    AmbiguousName {
+        /// The name that was looked up.
+        name: String,
+        /// The paths of the controllers it could name.
+        candidates: Vec<String>,
+    },
     /// The controller isn't registered on any route.
     #[error("`{handler}` is not registered on any route")]
-    UnknownHandler { handler: String },
+    UnknownHandler {
+        /// The controller's path.
+        handler: String,
+    },
     /// The controller is registered on several routes, so it doesn't identify one.
     #[error(
         "`{handler}` is registered on {routes} routes, so it doesn't identify one; give each route its own controller"
     )]
-    AmbiguousHandler { handler: String, routes: usize },
+    AmbiguousHandler {
+        /// The controller's path.
+        handler: String,
+        /// How many routes the controller handles.
+        routes: usize,
+    },
     /// A required capture was not supplied.
     #[error("missing route parameter {name:?}")]
-    MissingParameter { name: String },
+    MissingParameter {
+        /// The parameter's name.
+        name: String,
+    },
     /// An optional capture was supplied after an earlier one was left out.
     #[error("route parameter {name:?} can't be filled while {omitted:?} before it is left out")]
-    OmittedParameter { name: String, omitted: String },
+    OmittedParameter {
+        /// The parameter that was given.
+        name: String,
+        /// The earlier parameter that was left out.
+        omitted: String,
+    },
     /// A domain capture's value can't be a single host label.
     #[error("route parameter {name:?} is {value:?}, which isn't a single host label")]
-    InvalidHostLabel { name: String, value: String },
+    InvalidHostLabel {
+        /// The parameter's name.
+        name: String,
+        /// The value given.
+        value: String,
+    },
     /// A value can't fill its parameter, such as a model without the field
     /// the capture names.
     #[error("route parameter {name:?} can't be filled: {reason}")]
-    InvalidParameter { name: String, reason: String },
+    InvalidParameter {
+        /// The parameter's name.
+        name: String,
+        /// Why the declaration is invalid.
+        reason: String,
+    },
     /// More positional values were given than the route has parameters.
     #[error("{extra} more positional value(s) than the route has parameters")]
-    TooManyParameters { extra: usize },
+    TooManyParameters {
+        /// How many values are left over.
+        extra: usize,
+    },
     /// A capture value is empty.
     #[error("empty route parameter {name:?}")]
-    EmptyParameter { name: String },
+    EmptyParameter {
+        /// The parameter's name.
+        name: String,
+    },
     /// A capture does not satisfy its constraint.
     #[error("route parameter {name:?} does not satisfy {constraint:?}")]
-    ConstraintMismatch { name: String, constraint: String },
+    ConstraintMismatch {
+        /// The parameter's name.
+        name: String,
+        /// The constraint's pattern.
+        constraint: String,
+    },
     /// A parameter could not be formatted into the path.
     #[error("failed to format a route parameter: {0}")]
     Formatting(#[from] std::fmt::Error),
@@ -201,7 +277,10 @@ pub enum UrlError {
     InvalidUri(#[from] uri::InvalidUri),
     /// The origin is not an HTTP(S) authority with an empty or root path and no query or user information.
     #[error("invalid URL origin {origin}")]
-    InvalidOrigin { origin: Uri },
+    InvalidOrigin {
+        /// The origin given.
+        origin: Uri,
+    },
     /// The generated absolute URL has invalid URI components.
     #[error("invalid generated URL: {0}")]
     InvalidUriParts(#[from] uri::InvalidUriParts),

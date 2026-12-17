@@ -25,7 +25,7 @@
 //!     users: Vec<String>,
 //! }
 //!
-//! #[kavi::controller]
+//! #[kavi::dispatch::controller]
 //! async fn index(_request: &mut kavi::http::Request) -> UsersIndex {
 //!     UsersIndex { title: "Users", users: vec!["Taylor".into()] }
 //! }
@@ -63,8 +63,8 @@
 //! functions and filters:
 //!
 //! - `url(path)`: an absolute URL for a path on the current request's origin.
-//! - `route(name, ..)`: a link to the route whose controller's path ends with
-//!   `name`, such as `posts::show`, as [`crate::url::named`] makes. Positional
+//! - `action(name, ..)`: a link to the route whose controller's path ends with
+//!   `name`, such as `posts::show`, as [`crate::url::action`] makes. Positional
 //!   values fill the route's parameters, a map such as a model fills one with
 //!   its `id` or the field the placeholder names, and named values fill
 //!   parameters by name or become the query string.
@@ -495,7 +495,7 @@ struct RequestData {
 /// controller's view.
 ///
 /// ```rust
-/// use kavi::{Error, middleware};
+/// use kavi::{Error, dispatch::middleware};
 /// use kavi::dispatch::Next;
 /// use kavi::http::{Request, Response};
 ///
@@ -554,7 +554,7 @@ struct CspNonce(RefCell<Option<String>>);
 /// tags. An empty nonce clears it.
 ///
 /// ```rust
-/// use kavi::{Error, middleware};
+/// use kavi::{Error, dispatch::middleware};
 /// use kavi::dispatch::Next;
 /// use kavi::http::{HeaderValue, Request, Response, header};
 ///
@@ -627,9 +627,8 @@ pub fn js(value: impl Serialize) -> Result<Html, Error> {
     Ok(Html::raw(script))
 }
 
-/// Items generated code refers to. Not public API.
-#[doc(hidden)]
-pub mod __private {
+/// Items generated code refers to, exported as `kavi::__private::view`.
+pub(crate) mod generated {
     pub use serde::Serialize;
 
     use super::{IntoViewData, View, view};

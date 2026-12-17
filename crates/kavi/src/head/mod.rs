@@ -17,7 +17,7 @@
 //! 1. The application's name, as the title of a page without one.
 //! 2. The defaults from
 //!    [`Configuration::with_head`](crate::foundation::Configuration::with_head)
-//!    and providers' [`head`](crate::Provider::head) hooks.
+//!    and providers' [`head`](crate::service::Provider::head) hooks.
 //! 3. Route groups' heads, then the route's, from `.with_head(..)`.
 //! 4. Each [`merge`] during the request, in order, for middleware.
 //! 5. The head of the view being rendered, from
@@ -480,7 +480,7 @@ struct RenderingHeads(RefCell<Vec<Option<Arc<Head>>>>);
 /// takes precedence over every merge, and error metadata over both.
 ///
 /// ```rust
-/// use kavi::{Error, middleware};
+/// use kavi::{Error, dispatch::middleware};
 /// use kavi::dispatch::Next;
 /// use kavi::head::{self, Head};
 /// use kavi::http::{Request, Response};

@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::support::Embedded;
+use crate::embed::Embedded;
 
 /// Where a namespace's views live: a directory, or files compiled into the
 /// binary with [`crate::embed!`], as a package's views are.

@@ -19,7 +19,7 @@
 //! checked against the registry when the application is built and resolved for
 //! each call; parameters are borrowed from the registered middleware.
 //!
-//! A returned [`Error`] reaches the application's [`crate::ErrorHandler`],
+//! A returned [`Error`] reaches the application's [`crate::error::ErrorHandler`],
 //! which reports and renders it where it is finally rendered: [`Next::run`]
 //! renders downstream failures, while [`Next::try_run`] hands them back typed.
 //! [`crate::Application`] also contains panics and passes them to the same
@@ -32,6 +32,7 @@ mod controller;
 mod group;
 mod middleware;
 mod next;
+mod stack;
 
 use std::{future::Future, pin::Pin};
 
@@ -42,6 +43,7 @@ pub use group::{IntoMiddleware, MiddlewareGroup};
 pub use kavi_macros::{controller, middleware};
 pub use middleware::Middleware;
 pub use next::Next;
+pub use stack::{MiddlewareStack, StackError};
 
 pub(crate) use binding::{ControllerFactory, MiddlewareFactory, defer_controller, defer_middleware};
 pub(crate) use chain::Chains;

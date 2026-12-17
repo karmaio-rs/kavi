@@ -10,7 +10,7 @@
 //! tuple of values in parameter order, or `(name, value)` pairs:
 //!
 //! ```rust
-//! use kavi::{Error, controller};
+//! use kavi::{Error, dispatch::controller};
 //! use kavi::http::{Request, Uri};
 //! use serde::{Deserialize, Serialize};
 //!
@@ -39,7 +39,7 @@
 //! ```
 //!
 //! Templates, which can't name a controller's type, link by the end of the
-//! controller's path with [`named`], such as `posts::show`.
+//! controller's path with [`action`], such as `posts::show`.
 
 use crate::{
     Error, context,
@@ -66,15 +66,15 @@ pub fn route<C: Controller>(controller: C, args: impl RouteArgs<C::Params>) -> R
     link(route, args, context.request().and_then(context::RequestInfo::origin))
 }
 
-/// Generates a link to the route whose controller's path ends with `name`,
+/// Generates a link to the route whose controller's path ends with `action`,
 /// such as `posts::show`, with untyped values, as [`route`] does.
 ///
 /// # Errors
 /// Returns an error outside every unit of work, when no controller's path or
-/// several end with `name`, or when the values don't fill its parameters.
-pub fn named(name: &str, args: impl RouteArgs<Untyped>) -> Result<Uri, Error> {
+/// several end with `action`, or when the values don't fill its parameters.
+pub fn action(action: &str, args: impl RouteArgs<Untyped>) -> Result<Uri, Error> {
     let context = context::current()?;
-    let route = context.app().routes.route_named(name)?;
+    let route = context.app().routes.route_of_action(action)?;
     link(route, args, context.request().and_then(context::RequestInfo::origin))
 }
 

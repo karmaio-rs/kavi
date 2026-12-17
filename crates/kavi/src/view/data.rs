@@ -189,7 +189,7 @@ pub(crate) fn to_value(value: &impl Serialize) -> Result<Value, String> {
 macro_rules! __view_data {
     (@insert $data:ident;) => {};
     (@insert $data:ident; $name:ident => $value:expr $(, $($rest:tt)*)?) => {
-        $data.insert($crate::view::__private::name(::core::stringify!($name)), &$value);
+        $data.insert($crate::__private::view::name(::core::stringify!($name)), &$value);
         $crate::__view_data!(@insert $data; $($($rest)*)?);
     };
     (@insert $data:ident; $name:literal => $value:expr $(, $($rest:tt)*)?) => {
@@ -197,7 +197,7 @@ macro_rules! __view_data {
         $crate::__view_data!(@insert $data; $($($rest)*)?);
     };
     (@insert $data:ident; $name:ident $(, $($rest:tt)*)?) => {
-        $data.insert($crate::view::__private::name(::core::stringify!($name)), &$name);
+        $data.insert($crate::__private::view::name(::core::stringify!($name)), &$name);
         $crate::__view_data!(@insert $data; $($($rest)*)?);
     };
     () => {

@@ -59,7 +59,7 @@ fn match_boundary_suffix(buf: &[u8], suffix_start: usize, eof: bool, checked: &m
     }
 }
 
-pub struct StreamBuffer {
+pub(super) struct StreamBuffer {
     pub(crate) eof: bool,
     pub(crate) buf: BytesMut,
     body: crate::http::Body,
@@ -67,7 +67,7 @@ pub struct StreamBuffer {
 }
 
 impl StreamBuffer {
-    pub fn new(body: crate::http::Body) -> Self {
+    pub(super) fn new(body: crate::http::Body) -> Self {
         StreamBuffer {
             eof: false,
             buf: BytesMut::new(),
@@ -76,7 +76,7 @@ impl StreamBuffer {
         }
     }
 
-    pub async fn read_more(&mut self) -> Result<()> {
+    pub(super) async fn read_more(&mut self) -> Result<()> {
         if self.eof {
             return Ok(());
         }
@@ -105,7 +105,7 @@ impl StreamBuffer {
         }
     }
 
-    pub fn read_exact(&mut self, size: usize) -> Option<Bytes> {
+    pub(super) fn read_exact(&mut self, size: usize) -> Option<Bytes> {
         if size <= self.buf.len() {
             self.pending_boundary = None;
             Some(self.buf.split_to(size).freeze())
@@ -114,11 +114,11 @@ impl StreamBuffer {
         }
     }
 
-    pub fn peek_exact(&self, size: usize) -> Option<&[u8]> {
+    pub(super) fn peek_exact(&self, size: usize) -> Option<&[u8]> {
         self.buf.get(..size)
     }
 
-    pub fn read_until(&mut self, pattern: &[u8]) -> Option<Bytes> {
+    pub(super) fn read_until(&mut self, pattern: &[u8]) -> Option<Bytes> {
         self.pending_boundary = None;
         memchr::memmem::find(&self.buf, pattern).map(|idx| self.buf.split_to(idx + pattern.len()).freeze())
     }
@@ -140,16 +140,16 @@ impl StreamBuffer {
         Ok(None)
     }
 
-    pub fn partial_pattern_suffix_len(&self, pattern: &[u8]) -> usize {
+    pub(super) fn partial_pattern_suffix_len(&self, pattern: &[u8]) -> usize {
         partial_boundary_suffix_len(&self.buf, pattern)
     }
 
-    pub fn advance(&mut self, size: usize) {
+    pub(super) fn advance(&mut self, size: usize) {
         self.pending_boundary = None;
         self.buf.advance(size);
     }
 
-    pub fn advance_past_transport_padding(&mut self) -> bool {
+    pub(super) fn advance_past_transport_padding(&mut self) -> bool {
         self.pending_boundary = None;
         if let Some(pos) = self.buf.iter().position(|b| *b != b' ' && *b != b'\t') {
             self.buf.advance(pos);
@@ -160,7 +160,11 @@ impl StreamBuffer {
         }
     }
 
-    pub fn read_field_data(&mut self, boundary: &[u8], field_name: Option<&str>) -> Result<Option<(bool, Bytes)>> {
+    pub(super) fn read_field_data(
+        &mut self,
+        boundary: &[u8],
+        field_name: Option<&str>,
+    ) -> Result<Option<(bool, Bytes)>> {
         if self.buf.is_empty() && self.eof {
             return Err(Error::IncompleteFieldData {
                 field_name: field_name.map(ToOwned::to_owned),

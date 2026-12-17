@@ -49,7 +49,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote_spanned! {name.span()=>
         #[automatically_derived]
-        impl #impl_generics #path::HttpStatus for #name #type_generics #where_clause {
+        impl #impl_generics #path::error::HttpStatus for #name #type_generics #where_clause {
             #[inline]
             fn status(&self) -> #path::http::StatusCode {
                 #body

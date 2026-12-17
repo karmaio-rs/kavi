@@ -88,10 +88,18 @@ pub(super) enum Target {
     /// A controller, which identifies the route for URL generation.
     Controller,
     /// A redirect to another URI.
-    Redirect { to: String, status: StatusCode },
+    Redirect {
+        /// The destination URI.
+        to: String,
+        /// The redirect status.
+        status: StatusCode,
+    },
     /// A view rendered with the data shared with every view.
     #[cfg(feature = "views")]
-    View { name: String },
+    View {
+        /// The template's name.
+        name: String,
+    },
 }
 
 /// One step in building a scope's middleware, in the order it was declared.
@@ -289,7 +297,12 @@ pub enum RouteTarget<'a> {
     /// A controller, named by its path.
     Controller(&'static str),
     /// A redirect to another URI with a status.
-    Redirect { to: &'a str, status: StatusCode },
+    Redirect {
+        /// The destination URI.
+        to: &'a str,
+        /// The redirect status.
+        status: StatusCode,
+    },
     /// A view, named by its template.
     #[cfg(feature = "views")]
     View(&'a str),

@@ -2,11 +2,10 @@ use crate::{
     Error, context,
     crypt::Encrypter,
     dispatch::Next,
-    http::{
-        Request, Response,
-        cookies::{Decrypter, Defaults, Sealer, has_pending, send},
-    },
+    http::{Request, Response},
 };
+
+use super::{Decrypter, Defaults, Sealer, has_pending, send};
 
 /// Which cookies [`encrypt_cookies`] leaves unencrypted.
 #[derive(Clone, Debug, Default)]
@@ -48,7 +47,7 @@ impl CookieOptions {
 /// one a visitor changed. Each value is bound to its cookie's name, so it
 /// can't be moved to another cookie. It encrypts with the application's
 /// [`Encrypter`], which `APP_KEY` sets up; the application doesn't start
-/// without it. The [`web`](super::web) group starts with this middleware.
+/// without it. The [`web`](crate::http::middleware::web) group starts with this middleware.
 ///
 /// Only cookies queued inside it are encrypted: cookies that middleware
 /// further out queue are sent as they are. The session and `XSRF-TOKEN`

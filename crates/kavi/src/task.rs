@@ -16,7 +16,7 @@ use std::future::Future;
 
 pub use karmaio::runtime::JoinHandle;
 
-use crate::{Error, PanicError, context, foundation::catch_panic};
+use crate::{Error, context, error::PanicError, foundation::catch_panic};
 
 /// Spawns a future on the current worker, carrying the current context into it.
 ///
@@ -42,7 +42,7 @@ where
 ///
 /// The work starts right away, carrying the current context. `Ok` means the
 /// work started, not that it finished. A returned [`Error`] or a panic goes to
-/// the application's [`crate::ErrorHandler`] as a report.
+/// the application's [`crate::error::ErrorHandler`] as a report.
 ///
 /// During graceful shutdown, each worker waits for work that has started,
 /// until `APP_SHUTDOWN_TIMEOUT` runs out, before its services shut down, and
@@ -50,7 +50,7 @@ where
 /// it, and nothing runs it after the process exits.
 ///
 /// ```rust,no_run
-/// use kavi::{Error, controller, http::Request};
+/// use kavi::{Error, dispatch::controller, http::Request};
 ///
 /// async fn send_welcome_email() -> Result<(), Error> { Ok(()) }
 ///

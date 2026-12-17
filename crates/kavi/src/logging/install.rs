@@ -31,7 +31,7 @@ type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 ///
 /// Each one is a `tracing` [`Layer`], such as an error tracker's. Add them
 /// with [`crate::foundation::Configuration::with_logging`], or from a
-/// provider's [`crate::Provider::logging`]:
+/// provider's [`crate::service::Provider::logging`]:
 ///
 /// ```rust
 /// # fn tracker_layer() -> impl tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync {
@@ -152,7 +152,7 @@ pub(crate) fn install(config: &Config, extra: LogLayers) -> Result<Option<LogGua
     if log::set_logger(&LogBridge).is_ok() {
         log::set_max_level(LevelFilter::current().as_log());
     }
-    crate::foundation::install_panic_hook();
+    crate::error::install_panic_hook();
     Ok(Some(LogGuard { _writers: writers }))
 }
 

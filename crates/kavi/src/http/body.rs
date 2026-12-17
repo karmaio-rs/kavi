@@ -3,16 +3,17 @@
 //! [`Body`] yields [`Bytes`] segments, including received data, which moves
 //! through without copying. Empty, buffered, incoming, and file producers use
 //! concrete variants; custom producers are erased.
-//! [`HttpBody`], frames, collection types, and hints come from Vakya.
-//! [`Error`] is the body-source error, distinct from [`crate::Error`].
+//! [`HttpBody`], frames, collection types, and hints come from Vakya, as the
+//! contract a custom body implements. [`BodyError`] is the body-source error,
+//! distinct from [`crate::Error`].
 
-pub use bytes::{Bytes, BytesMut};
 pub use vakya::body::{
-    Body as HttpBody, BodyExt, ChannelError, ChannelSendError, ChannelTrySendError, CollectError, Collected, Frame,
-    SizeHint, TrailerHint,
+    Body as HttpBody, ChannelError, ChannelSendError, ChannelTrySendError, CollectError, Collected, Frame, SizeHint,
+    TrailerHint,
 };
-pub use vakya::error::Error;
+pub use vakya::error::Error as BodyError;
 
+use bytes::{Bytes, BytesMut};
 use std::{
     any::Any,
     error::Error as StdError,
@@ -25,7 +26,7 @@ use std::{
 };
 
 use karmaio::{runtime::CancellationSource, sync::shared::Notify};
-use vakya::body::{BoxBody, FileBody, Incoming};
+use vakya::body::{BodyExt, BoxBody, FileBody, Incoming};
 
 use tracing::Instrument;
 
@@ -90,7 +91,7 @@ enum BodyKind {
     Full(Option<Bytes>),
     Incoming(IncomingBody),
     File(Box<FileBody>),
-    Custom(BoxBody<'static, Bytes, Error>),
+    Custom(BoxBody<'static, Bytes, BodyError>),
 }
 
 impl Body {
@@ -130,7 +131,8 @@ impl Body {
     ///
     /// ```no_run
     /// use std::num::NonZeroUsize;
-    /// use kavi::http::{Response, body::{Body, Bytes}};
+    /// use bytes::Bytes;
+    /// use kavi::http::{Response, body::Body};
     ///
     /// fn countdown() -> Response {
     ///     let (mut sender, body) = Body::channel(NonZeroUsize::new(4).unwrap());
@@ -345,7 +347,7 @@ impl Body {
     /// # Errors
     /// Returns a producer, payload-limit, collection-limit, framing, or allocation error.
     #[inline]
-    pub async fn collect(self, max_bytes: usize) -> Result<Collected, CollectError<Error>> {
+    pub async fn collect(self, max_bytes: usize) -> Result<Collected, CollectError<BodyError>> {
         vakya::body::BodyExt::collect(self, max_bytes).await
     }
 
@@ -391,7 +393,7 @@ impl Body {
 }
 
 /// Reads the next frame from one producer.
-async fn read_frame(inner: &mut BodyKind) -> Result<Option<Frame<Bytes>>, Error> {
+async fn read_frame(inner: &mut BodyKind) -> Result<Option<Frame<Bytes>>, BodyError> {
     match inner {
         BodyKind::Empty => Ok(None),
         BodyKind::Full(data) => Ok(data.take().map(Frame::data)),
@@ -400,16 +402,16 @@ async fn read_frame(inner: &mut BodyKind) -> Result<Option<Frame<Bytes>>, Error>
             .next_frame()
             .await
             .map(|frame| frame.map(|frame| frame.map_data(BytesMut::freeze)))
-            .map_err(Error::from_body),
+            .map_err(BodyError::from_body),
         BodyKind::Custom(body) => body.next_frame().await,
     }
 }
 
 impl HttpBody for Body {
     type Data = Bytes;
-    type Error = Error;
+    type Error = BodyError;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, BodyError> {
         if self.done {
             return Ok(None);
         }
@@ -557,14 +559,14 @@ where
     B::Error: Into<Box<dyn StdError + 'static>>,
 {
     type Data = Bytes;
-    type Error = Error;
+    type Error = BodyError;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, BodyError> {
         self.0
             .next_frame()
             .await
             .map(|frame| frame.map(|frame| frame.map_data(Into::into)))
-            .map_err(Error::from_body)
+            .map_err(BodyError::from_body)
     }
     #[inline]
     fn size_hint(&self) -> SizeHint {
@@ -605,9 +607,9 @@ struct IncomingBody {
 
 impl HttpBody for IncomingBody {
     type Data = Bytes;
-    type Error = Error;
+    type Error = BodyError;
 
-    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, Error> {
+    async fn next_frame(&mut self) -> Result<Option<Frame<Bytes>>, BodyError> {
         let Some(body) = self.body.as_mut() else {
             return Ok(None);
         };

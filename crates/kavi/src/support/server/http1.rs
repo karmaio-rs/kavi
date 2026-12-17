@@ -1,3 +1,5 @@
+//! A plain HTTP/1 connection driver for an assembled application.
+
 use std::{future::Future, rc::Rc};
 
 use karmaio::{

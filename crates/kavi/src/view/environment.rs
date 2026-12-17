@@ -6,7 +6,7 @@ use std::{cell::OnceCell, fmt, sync::Arc};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, Output, State, TemplateSource, UndefinedBehavior, Value};
 
 use super::{attributes::Attributes, config::Views, finder::Finder, helpers};
-use crate::{http::html::push_escaped, services::ServiceRef};
+use crate::{http::html::push_escaped, service::ServiceRef};
 
 /// What a render produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

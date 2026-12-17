@@ -5,7 +5,7 @@ use std::{any::TypeId, fmt::Write};
 
 use super::{
     RouteArgs, RouteInfo, RoutingTable, Untyped, UrlError,
-    args::Values,
+    args::ArgValues,
     pattern::{absolute_url, encode_query},
 };
 use crate::{
@@ -20,7 +20,7 @@ impl RouteInfo {
     /// domain gives a path, or an absolute URL when `origin` is given. A route
     /// with a domain gives an absolute URL on its host, with the scheme and
     /// port of `origin`, or `https` without one.
-    pub(crate) fn link(&self, values: Values<'_>, origin: Option<&Uri>) -> Result<Uri, UrlError> {
+    pub(crate) fn link(&self, values: ArgValues<'_>, origin: Option<&Uri>) -> Result<Uri, UrlError> {
         let domain = self.domain.iter().flat_map(|domain| &domain.captures);
         let captures = domain
             .chain(&self.pattern.captures)
@@ -83,7 +83,7 @@ impl RoutingTable {
     /// Returns an error when no controller's path ends with `name`, with a
     /// suggestion when one ends with its last segment; when several do; or
     /// when the controller handles several routes.
-    pub fn route_named(&self, name: &str) -> Result<&RouteInfo, UrlError> {
+    pub fn route_of_action(&self, name: &str) -> Result<&RouteInfo, UrlError> {
         let last = name.rsplit("::").next().unwrap_or(name);
         let candidates = self.paths.names.get(last).map_or(&[][..], Vec::as_slice);
         let matching: Vec<usize> = candidates
@@ -152,20 +152,20 @@ impl RoutingTable {
     }
 
     /// Generates a link to the route named by its controller's path, as
-    /// [`Self::route_named`] finds it, with untyped values.
+    /// [`Self::route_of_action`] finds it, with untyped values.
     ///
     /// # Errors
-    /// Returns the errors of [`Self::route_named`] and [`Self::path_to`].
-    pub fn path_named(&self, name: &str, args: impl RouteArgs<Untyped>) -> Result<Uri, UrlError> {
-        self.route_named(name)?.link(args.into_values()?, None)
+    /// Returns the errors of [`Self::route_of_action`] and [`Self::path_to`].
+    pub fn path_to_action(&self, name: &str, args: impl RouteArgs<Untyped>) -> Result<Uri, UrlError> {
+        self.route_of_action(name)?.link(args.into_values()?, None)
     }
 
     /// Generates an absolute URL to the route named by its controller's path.
     ///
     /// # Errors
-    /// Returns the errors of [`Self::route_named`] and [`Self::url_to`].
-    pub fn url_named(&self, name: &str, args: impl RouteArgs<Untyped>, origin: &Uri) -> Result<Uri, UrlError> {
-        self.route_named(name)?.link(args.into_values()?, Some(origin))
+    /// Returns the errors of [`Self::route_of_action`] and [`Self::url_to`].
+    pub fn url_to_action(&self, name: &str, args: impl RouteArgs<Untyped>, origin: &Uri) -> Result<Uri, UrlError> {
+        self.route_of_action(name)?.link(args.into_values()?, Some(origin))
     }
 }
 

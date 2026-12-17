@@ -8,7 +8,7 @@ use karmaio::sync::shared::watch;
 use crate::{
     Application, Error,
     config::{Config, Sections},
-    services::__private::LocalFuture,
+    service::generated::LocalFuture,
 };
 
 /// A long-running front end, such as an HTTP server, that feeds work to the application.

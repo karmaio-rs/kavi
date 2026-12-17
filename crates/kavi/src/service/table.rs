@@ -25,12 +25,12 @@ use super::{
 ///
 /// ```rust
 /// use std::sync::Arc;
-/// use kavi::{Error, services::Registrar};
+/// use kavi::{Error, service::Registrar};
 ///
 /// pub struct Mailer;
 /// pub struct Limits { pub per_minute: u32 }
 ///
-/// #[kavi::singleton]
+/// #[kavi::service::singleton]
 /// async fn mailer() -> Result<Mailer, Error> {
 ///     Ok(Mailer)
 /// }
@@ -68,7 +68,7 @@ impl<'a> Registrar<'a> {
         self.config
     }
 
-    /// Registers a factory declared with `#[kavi::singleton]`, `#[kavi::scoped]`, or `#[kavi::shared]`.
+    /// Registers a factory declared with `#[kavi::service::singleton]`, `#[kavi::service::scoped]`, or `#[kavi::service::shared]`.
     ///
     /// Pass the factory by calling it: `services.add(stripe())`.
     #[track_caller]

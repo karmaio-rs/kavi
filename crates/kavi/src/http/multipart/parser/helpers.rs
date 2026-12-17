@@ -3,7 +3,7 @@ use std::convert::TryFrom;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use httparse::Header;
 
-pub fn convert_raw_headers_to_header_map(raw_headers: &[Header<'_>]) -> super::Result<HeaderMap> {
+pub(crate) fn convert_raw_headers_to_header_map(raw_headers: &[Header<'_>]) -> super::Result<HeaderMap> {
     let mut headers = HeaderMap::with_capacity(raw_headers.len());
 
     for raw_header in raw_headers {
@@ -23,7 +23,7 @@ pub fn convert_raw_headers_to_header_map(raw_headers: &[Header<'_>]) -> super::R
     Ok(headers)
 }
 
-pub fn parse_content_type(headers: &HeaderMap) -> Option<mime::Mime> {
+pub(super) fn parse_content_type(headers: &HeaderMap) -> Option<mime::Mime> {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|val| val.to_str().ok())

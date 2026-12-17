@@ -21,13 +21,14 @@
 //! from the shared [`super::Blueprint`] and serve that worker's connections
 //! with it.
 
+use bytes::Bytes;
 use std::{convert::Infallible, rc::Rc};
 
 use crate::{
     Application,
     http::{
         Body, ConnectionInfo, RequestContext,
-        body::{Bytes, Frame, HttpBody, IncomingAbort, SizeHint, TrailerHint},
+        body::{Frame, HttpBody, IncomingAbort, SizeHint, TrailerHint},
     },
 };
 

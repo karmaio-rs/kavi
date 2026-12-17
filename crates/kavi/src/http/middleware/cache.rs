@@ -155,7 +155,7 @@ impl CacheOptions {
 ///
 /// ```rust
 /// use jiff::SignedDuration;
-/// use kavi::{controller, http::{Request, middleware::{CacheOptions, cache_headers}}, routing::Router};
+/// use kavi::{dispatch::controller, http::{Request, middleware::{CacheOptions, cache_headers}}, routing::Router};
 ///
 /// #[controller]
 /// async fn pricing(_request: &mut Request) -> &'static str { "plans" }
@@ -222,7 +222,7 @@ pub async fn cache_headers(request: &mut Request, next: Next<'_>, options: &Cach
 /// Reports whether the response sets cookies at this point in the chain.
 fn sets_cookies(response: &Response) -> bool {
     #[cfg(feature = "cookies")]
-    if crate::http::cookies::has_pending(response) {
+    if crate::http::cookie::has_pending(response) {
         return true;
     }
     response.headers().contains_key(SET_COOKIE)

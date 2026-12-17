@@ -1,21 +1,23 @@
 use std::{
-    error::Error as StdError,
     panic::Location,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+#[cfg(feature = "views")]
 use http::StatusCode;
 
 use crate::{
-    Error, ErrorHandler, HttpStatus,
+    Error,
     config::{AppConfig, Config, Environment, Sections, default_base_path},
+    dispatch::MiddlewareStack,
+    error::ErrorConfig,
     logging::{LogGuard, LogLayers, LoggingError},
     routing::Routing,
-    services::{__private::LocalFuture, ErasedProvider, Pending, Provider, Registrar, Services, Table},
+    service::{ErasedProvider, Pending, Provider, Registrar, Services, Table, generated::LocalFuture},
 };
 
-use super::{Blueprint, Errors, Host, MiddlewareStack, blueprint::Hooks};
+use super::{Blueprint, Host, blueprint::Hooks};
 
 /// An application's configuration, prepared once per process.
 ///
@@ -26,7 +28,7 @@ use super::{Blueprint, Errors, Host, MiddlewareStack, blueprint::Hooks};
 /// returned [`Blueprint`].
 ///
 /// ```rust
-/// use kavi::{Application, Error, controller};
+/// use kavi::{Application, Error, dispatch::controller};
 /// use kavi::http::Request;
 ///
 /// pub struct Greeting(&'static str);
@@ -67,7 +69,7 @@ pub struct Configuration {
     #[cfg(feature = "views")]
     heads: Vec<HeadHook>,
     hooks: Hooks,
-    errors: Errors,
+    errors: Vec<ErrorsHook>,
     environment: Option<Environment>,
     /// Variables set on top of whichever environment is used.
     overrides: Vec<(String, String)>,
@@ -89,6 +91,9 @@ type ViewsHook = Box<dyn FnOnce(&mut crate::view::ViewConfig, &Config) + Send>;
 /// Configures head metadata, once per process.
 #[cfg(feature = "views")]
 type HeadHook = Box<dyn FnOnce(&mut crate::head::HeadConfig, &Config) + Send>;
+
+/// Configures the failure policy, once per process.
+type ErrorsHook = Box<dyn FnOnce(&mut ErrorConfig, &Config) + Send>;
 
 /// An application hook run on every worker after the providers boot.
 pub(super) trait Booted: Send + Sync {
@@ -117,7 +122,7 @@ impl Configuration {
             #[cfg(feature = "views")]
             heads: Vec::new(),
             hooks: Hooks::default(),
-            errors: Errors::default(),
+            errors: Vec::new(),
             environment: None,
             overrides: Vec::new(),
             testing: None,
@@ -184,7 +189,7 @@ impl Configuration {
     /// template filters and functions. Available with the `views` feature.
     ///
     /// It runs once per process, after every provider's
-    /// [`views`](crate::Provider::views). Several hooks run in order.
+    /// [`views`](crate::service::Provider::views). Several hooks run in order.
     ///
     /// ```rust
     /// let configuration = kavi::Application::configure().with_views(|views, config| {
@@ -208,7 +213,7 @@ impl Configuration {
     /// metadata of error pages. Available with the `views` feature.
     ///
     /// It runs once per process, after every provider's
-    /// [`head`](crate::Provider::head). Several hooks run in order.
+    /// [`head`](crate::service::Provider::head). Several hooks run in order.
     ///
     /// ```rust
     /// use kavi::head::{Head, OgType, Robots, TwitterCard};
@@ -244,7 +249,7 @@ impl Configuration {
     ///
     /// # Errors
     /// A failure returned by the hook, such as an invalid options builder or
-    /// a [`super::StackError`], stops the worker's build.
+    /// a [`crate::dispatch::StackError`], stops the worker's build.
     pub fn with_middleware(
         mut self,
         add: impl Fn(&mut MiddlewareStack, &Config) -> Result<(), Error> + Send + Sync + 'static,
@@ -288,53 +293,21 @@ impl Configuration {
         self
     }
 
-    /// Never flashes these input fields to the session as old input, by
-    /// dot-notation path such as `card.number`.
+    /// Configures how failures are reported and rendered: the error
+    /// handler, the statuses of error types, and the input never flashed.
     ///
-    /// The top-level `password`, `password_confirmation`, and
-    /// `current_password` fields and uploaded files are never flashed
-    /// already. Available with the `session` feature.
-    #[cfg(feature = "session")]
-    pub fn dont_flash<I, S>(mut self, paths: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.errors.add_dont_flash(paths.into_iter().map(Into::into));
-        self
-    }
-
-    /// Replaces the handler that reports and renders failures.
+    /// Several hooks run in order, once per process, after the configuration
+    /// loads.
     ///
-    /// It receives returned [`Error`] values, framework rejections such as
-    /// `404` and `405`, and caught panics. The default handler logs server
-    /// errors and renders the standard JSON body. The handler is shared by every
-    /// worker, so it must be `Send + Sync`; reach worker services from it
-    /// through [`crate::context::current`].
-    pub fn error_handler(mut self, handler: impl ErrorHandler + Send + Sync + 'static) -> Self {
-        self.errors.set_handler(Arc::new(handler));
-        self
-    }
-
-    /// Gives failures caused by `E` the status `E` reports through [`HttpStatus`].
+    /// ```rust
+    /// use kavi::{Application, error::DefaultErrorHandler};
     ///
-    /// The application searches each failure's source chain, so a wrapped `E`
-    /// also matches. A status chosen explicitly when the [`Error`] was built is
-    /// never replaced. Later registrations take precedence over earlier ones and
-    /// over the framework's own statuses.
-    pub fn error_status<E: HttpStatus>(mut self) -> Self {
-        self.errors.register::<E>();
-        self
-    }
-
-    /// Gives failures caused by `E` a fixed status.
-    ///
-    /// Use this for error types from other crates, which cannot implement
-    /// [`HttpStatus`] here, such as a database driver's error that should
-    /// respond with `503 Service Unavailable`. Matching and precedence follow
-    /// [`Self::error_status`].
-    pub fn map_error_status<E: StdError + 'static>(mut self, status: StatusCode) -> Self {
-        self.errors.map::<E>(status);
+    /// let configuration = Application::configure().with_errors(|errors, _config| {
+    ///     errors.handler(DefaultErrorHandler);
+    /// });
+    /// ```
+    pub fn with_errors(mut self, configure: impl FnOnce(&mut ErrorConfig, &Config) + Send + 'static) -> Self {
+        self.errors.push(Box::new(configure));
         self
     }
 
@@ -495,6 +468,10 @@ impl Configuration {
             swap(&mut Registrar::new(&config, &mut pending, "a swap"));
         }
         let table = Arc::new(Table::assemble(pending)?);
+        let mut errors = ErrorConfig::default();
+        for configure in self.errors {
+            configure(&mut errors, &config);
+        }
 
         let process = Services::process(Arc::clone(&table), Arc::clone(&config));
         let built = process.build_shared().await;
@@ -510,7 +487,7 @@ impl Configuration {
             order,
             self.providers,
             self.hooks,
-            self.errors,
+            errors,
         ))
     }
 }

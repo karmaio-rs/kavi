@@ -4,7 +4,7 @@ use crate::dispatch::{IntoMiddleware, Middleware, MiddlewareFactory, defer_middl
 
 /// The application middleware of one worker, which runs before routing.
 ///
-/// Only the application adds middleware here, in [`super::Configuration::with_middleware`].
+/// Only the application adds middleware here, in [`crate::foundation::Configuration::with_middleware`].
 /// Start from Kavi's recommended stack, then adjust it by type:
 ///
 /// ```rust
@@ -25,7 +25,7 @@ use crate::dispatch::{IntoMiddleware, Middleware, MiddlewareFactory, defer_middl
 /// replaces it.
 #[derive(Default)]
 pub struct MiddlewareStack {
-    pub(super) entries: Vec<MiddlewareFactory>,
+    pub(crate) entries: Vec<MiddlewareFactory>,
 }
 
 /// A stack edit targeted a middleware type that isn't on it exactly once.

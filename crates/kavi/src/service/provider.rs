@@ -26,11 +26,11 @@ use super::{Registrar, Services, value::LocalFuture};
 /// it with `#[derive(Provider)]` to register a struct's fields as instances.
 ///
 /// ```rust
-/// use kavi::{Error, Provider, config::Sections, services::{Registrar, Services}};
+/// use kavi::{Error, config::Sections, service::{Provider, Registrar, Services}};
 ///
 /// # #[derive(kavi::config::Section)] struct MailConfig { #[env("MAIL_HOST")] host: String }
 /// # struct Mailer;
-/// # #[kavi::singleton] async fn mailer(_: &MailConfig) -> Result<Mailer, Error> { Ok(Mailer) }
+/// # #[kavi::service::singleton] async fn mailer(_: &MailConfig) -> Result<Mailer, Error> { Ok(Mailer) }
 /// struct MailProvider;
 ///
 /// impl Provider for MailProvider {

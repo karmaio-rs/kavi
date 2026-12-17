@@ -10,13 +10,13 @@ use std::{
 use crate::{
     Error,
     config::Config,
+    dispatch::MiddlewareStack,
+    error::ErrorConfig,
     routing::{BuildError, RouteCache, RouteProblem, Router, Routing},
-    services::{ErasedProvider, Services, SharedValue, Table},
+    service::{ErasedProvider, Services, SharedValue, Table},
 };
 
-use super::{
-    Application, Background, Errors, MiddlewareStack, application::AppParts, configure::Booted, host::ErasedHost,
-};
+use super::{Application, Background, application::AppParts, configure::Booted, host::ErasedHost};
 
 /// A prepared application, shared by every worker of the process.
 ///
@@ -39,7 +39,7 @@ struct Inner {
     order: Vec<usize>,
     providers: Vec<Box<dyn ErasedProvider>>,
     hooks: Hooks,
-    errors: Arc<Errors>,
+    errors: Arc<ErrorConfig>,
     /// Route patterns and matchers compiled once and shared by the workers.
     routes: RouteCache,
     shut_down: AtomicBool,
@@ -73,7 +73,7 @@ impl Blueprint {
         order: Vec<usize>,
         providers: Vec<Box<dyn ErasedProvider>>,
         hooks: Hooks,
-        errors: Errors,
+        errors: ErrorConfig,
     ) -> Self {
         Self(Arc::new(Inner {
             config,

@@ -45,7 +45,7 @@ fn old_input() -> Option<Map<String, Value>> {
         input.remove(name);
     }
     if let Some(context) = context::installed() {
-        for field in context.app().errors.dont_flash() {
+        for field in context.app().errors.unflashed() {
             path::forget(&mut input, field);
         }
     }

@@ -25,7 +25,7 @@ use super::{
     params::Captures,
     pattern::{Token, compile_constraint},
     redirect::{Destination, Parameter},
-    route::{ConstraintSpec, ScopedBindings, Target},
+    route::{ConstraintSpec, RouteHead, ScopedBindings, Target},
 };
 use crate::http::Method;
 
@@ -46,6 +46,7 @@ pub(super) struct RouteSpec {
     pub(super) middleware: Vec<&'static str>,
     pub(super) scoped_bindings: ScopedBindings,
     pub(super) file: Option<RouteFile>,
+    pub(super) head: RouteHead,
     pub(super) location: &'static Location<'static>,
 }
 
@@ -182,6 +183,7 @@ impl Paths {
                 middleware: spec.middleware.clone().into_boxed_slice(),
                 scoped_bindings: spec.scoped_bindings,
                 file: spec.file,
+                head: spec.head.clone(),
                 location: spec.location,
             });
         }

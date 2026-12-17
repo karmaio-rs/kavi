@@ -3,7 +3,8 @@ use std::{any::TypeId, fmt, panic::Location};
 use super::{
     ParamFields, ParamsKind, PatternError, RouteProblem, Router,
     route::{
-        ConstraintSpec, MiddlewareOp, RouteDeclaration, ScopedBindings, Target, constraint_helpers, set_constraint,
+        ConstraintSpec, MiddlewareOp, RouteDeclaration, RouteHead, ScopedBindings, Target, constraint_helpers,
+        set_constraint,
     },
     router::{Compiler, Inherited},
 };
@@ -232,6 +233,7 @@ pub(super) struct ResourceDeclaration {
     middleware: Vec<(Option<Vec<Action>>, MiddlewareOp)>,
     constraints: Vec<ConstraintSpec>,
     scoped_bindings: Option<ScopedBindings>,
+    head: RouteHead,
     location: &'static Location<'static>,
 }
 
@@ -263,6 +265,7 @@ impl<'a> ResourceRoutes<'a> {
                 middleware: Vec::new(),
                 constraints: Vec::new(),
                 scoped_bindings: None,
+                head: RouteHead::default(),
                 location,
             }),
         }
@@ -272,6 +275,15 @@ impl<'a> ResourceRoutes<'a> {
         self.declaration
             .as_mut()
             .expect("a resource is registered only when it drops")
+    }
+
+    /// Sets head metadata for every action's route, over its groups' own.
+    /// Available with the `views` feature.
+    #[cfg(feature = "views")]
+    pub fn with_head(&mut self, head: crate::head::Head) -> &mut Self {
+        let declaration = self.declaration();
+        declaration.head = super::route::layer_head(&declaration.head.take(), Some(head));
+        self
     }
 
     /// Adds middleware to every action's route.
@@ -435,8 +447,13 @@ impl ResourceDeclaration {
             middleware,
             constraints,
             scoped_bindings,
+            mut head,
+            location,
             ..
         } = self;
+        if let Some(problem) = super::route::take_invalid_head(&mut head, &name, location) {
+            compiler.problem(problem);
+        }
         let steps: Vec<_> = middleware
             .into_iter()
             .map(|(actions, step)| {
@@ -491,6 +508,7 @@ impl ResourceDeclaration {
                 constraints,
                 middleware: Vec::new(),
                 scoped_bindings,
+                head: head.clone(),
                 location: action.location,
             };
             compiler.add_route(declaration, chain, scope);

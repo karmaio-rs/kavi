@@ -96,6 +96,15 @@ pub enum RouteProblem {
         path: String,
         location: &'static Location<'static>,
     },
+    /// A route's, group's, or resource's head metadata can't render, such as
+    /// a title template without `%s`.
+    #[cfg(feature = "views")]
+    #[error("invalid head metadata for {path:?} at {location}: {reason}")]
+    Head {
+        path: String,
+        location: &'static Location<'static>,
+        reason: String,
+    },
     /// A controller or middleware needs a service nothing registers.
     #[error("{0}")]
     MissingService(MissingService),

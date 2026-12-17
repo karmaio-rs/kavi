@@ -87,3 +87,16 @@ fn link<K: crate::routing::ParamsKind>(
     let origin = route.domain().and(origin);
     Ok(route.link(args.into_values()?, origin)?)
 }
+
+/// Joins a path, such as `/about`, onto an origin, such as
+/// `https://example.com`. A URL that is already absolute, or starts with
+/// `//`, is returned as written.
+#[cfg(feature = "views")]
+pub(crate) fn join_origin(origin: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") || path.starts_with("//") {
+        return path.to_owned();
+    }
+    let origin = origin.trim_end_matches('/');
+    let path = path.trim_start_matches('/');
+    format!("{origin}/{path}")
+}

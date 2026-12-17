@@ -87,6 +87,22 @@ pub trait Provider: Send + Sync + 'static {
         let _ = (views, config);
     }
 
+    /// Sets the package's head metadata defaults, such as a `generator` tag.
+    ///
+    /// It runs once per process, after config loads, before the
+    /// application's own [`with_head`](crate::foundation::Configuration::with_head),
+    /// so the application's settings win. Available with the `views` feature.
+    ///
+    /// ```rust,ignore
+    /// fn head(&self, head: &mut HeadConfig, _config: &Config) {
+    ///     head.defaults(Head::new().meta("generator", "Billing"));
+    /// }
+    /// ```
+    #[cfg(feature = "views")]
+    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config) {
+        let _ = (head, config);
+    }
+
     /// Adds this provider's routes to a worker's router, before the
     /// application's route files. A package's fallback is replaced by an
     /// application fallback for the same domain and prefix.
@@ -116,6 +132,8 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn logging(&self, logging: &mut LogLayers, config: &Config);
     #[cfg(feature = "views")]
     fn views(&self, views: &mut crate::view::ViewConfig, config: &Config);
+    #[cfg(feature = "views")]
+    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config);
     fn routes(&self, router: &mut Router) -> Result<(), Error>;
     fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
 }
@@ -145,6 +163,12 @@ impl<P: Provider> ErasedProvider for P {
     #[inline]
     fn views(&self, views: &mut crate::view::ViewConfig, config: &Config) {
         Provider::views(self, views, config);
+    }
+
+    #[cfg(feature = "views")]
+    #[inline]
+    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config) {
+        Provider::head(self, head, config);
     }
 
     #[inline]

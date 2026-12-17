@@ -20,6 +20,7 @@ pub(crate) const FUNCTIONS: &[&str] = &[
     "route",
     "attributes",
     "csp_nonce",
+    "head",
     #[cfg(feature = "session")]
     "csrf_token",
     #[cfg(feature = "session")]
@@ -50,17 +51,23 @@ pub(crate) fn register(environment: &mut Environment<'static>, views: &Views) {
     environment.add_function("route", route);
     environment.add_function("attributes", attributes::attributes);
     environment.add_function("csp_nonce", || super::csp_nonce().unwrap_or_default());
+    environment.add_function("head", head);
 
     #[cfg(feature = "session")]
     session::register(environment);
 }
 
+/// `head()`: the page's head metadata as tags, for a layout's `<head>`.
+fn head() -> Result<Value, Error> {
+    let context = context::current().map_err(|error| helper_error(&error))?;
+    crate::head::render_in(&context)
+        .map(Value::from_safe_string)
+        .map_err(|error| helper_error(&error))
+}
+
 /// `url("/about")`: an absolute URL for a path, on the current request's
 /// origin, or on `APP_URL` outside a request.
 fn url(app_url: &str, path: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") || path.starts_with("//") {
-        return path.to_owned();
-    }
     let origin = context::current()
         .ok()
         .and_then(|context| {
@@ -70,13 +77,7 @@ fn url(app_url: &str, path: &str) -> String {
                 .map(ToString::to_string)
         })
         .unwrap_or_else(|| app_url.to_owned());
-    let origin = origin.trim_end_matches('/');
-    let path = path.trim_start_matches('/');
-    if path.is_empty() {
-        format!("{origin}/")
-    } else {
-        format!("{origin}/{path}")
-    }
+    crate::url::join_origin(&origin, path)
 }
 
 /// `route("posts::show", post, page=2)`: a link to the route whose

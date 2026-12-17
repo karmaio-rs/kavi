@@ -29,7 +29,57 @@ pub(super) struct RouteDeclaration {
     pub(super) constraints: Vec<ConstraintSpec>,
     pub(super) middleware: Vec<MiddlewareOp>,
     pub(super) scoped_bindings: Option<ScopedBindings>,
+    pub(super) head: RouteHead,
     pub(super) location: &'static Location<'static>,
+}
+
+/// A route's or group's head metadata. Without the `views` feature there is
+/// none, so declarations name the field the same way either way.
+#[cfg(feature = "views")]
+pub(super) type RouteHead = Option<crate::head::Head>;
+#[cfg(not(feature = "views"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RouteHead(());
+
+/// Lays an inner declaration's head over the head of its enclosing scope.
+#[cfg(feature = "views")]
+pub(super) fn layer_head(outer: &RouteHead, inner: RouteHead) -> RouteHead {
+    match (outer, inner) {
+        (None, inner) => inner,
+        (Some(outer), None) => Some(outer.clone()),
+        (Some(outer), Some(inner)) => Some(outer.clone().overlay(inner)),
+    }
+}
+
+#[cfg(not(feature = "views"))]
+pub(super) fn layer_head(_outer: &RouteHead, _inner: RouteHead) -> RouteHead {
+    RouteHead::default()
+}
+
+/// Takes a declared head that can't render, returning the problem and
+/// leaving no head, so its routes don't report it again.
+#[cfg(feature = "views")]
+pub(super) fn take_invalid_head(
+    head: &mut RouteHead,
+    path: &str,
+    location: &'static Location<'static>,
+) -> Option<super::RouteProblem> {
+    let reason = head.as_ref()?.failure()?.to_owned();
+    *head = None;
+    Some(super::RouteProblem::Head {
+        path: path.to_owned(),
+        location,
+        reason,
+    })
+}
+
+#[cfg(not(feature = "views"))]
+pub(super) fn take_invalid_head(
+    _head: &mut RouteHead,
+    _path: &str,
+    _location: &'static Location<'static>,
+) -> Option<super::RouteProblem> {
+    None
 }
 
 /// What a route runs, as its catalog entry describes it.
@@ -134,6 +184,20 @@ macro_rules! constraint_helpers {
 pub(super) use constraint_helpers;
 
 impl Route<'_> {
+    /// Sets head metadata for the route, over its groups' own. A view the
+    /// route renders includes it in `{{ head() }}`:
+    ///
+    /// ```rust,ignore
+    /// route.view("/contact", "contact").with_head(Head::new().title("Contact Us"));
+    /// ```
+    ///
+    /// Available with the `views` feature.
+    #[cfg(feature = "views")]
+    pub fn with_head(&mut self, head: crate::head::Head) -> &mut Self {
+        self.declaration.head = layer_head(&self.declaration.head.take(), Some(head));
+        self
+    }
+
     /// Adds middleware to the route, inside the middleware of its groups.
     ///
     /// It runs only when this route is selected and its captures have been
@@ -210,6 +274,11 @@ pub struct RouteInfo {
     pub(super) middleware: Box<[&'static str]>,
     pub(super) scoped_bindings: ScopedBindings,
     pub(super) file: Option<RouteFile>,
+    #[cfg_attr(
+        not(feature = "views"),
+        expect(dead_code, reason = "a route has no head without views")
+    )]
+    pub(super) head: RouteHead,
     pub(super) location: &'static Location<'static>,
 }
 
@@ -286,6 +355,13 @@ impl RouteInfo {
     #[inline]
     pub fn scoped_bindings(&self) -> ScopedBindings {
         self.scoped_bindings
+    }
+
+    /// Returns the route's head metadata, with its groups' beneath it.
+    #[cfg(feature = "views")]
+    #[inline]
+    pub(crate) fn head(&self) -> Option<&crate::head::Head> {
+        self.head.as_ref()
     }
 
     /// Returns the route file the route was declared in, when it was declared

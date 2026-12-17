@@ -24,4 +24,7 @@ pub use crate::{
 };
 
 #[cfg(feature = "views")]
-pub use crate::view::{IntoView, View, data, view};
+pub use crate::{
+    head::Head,
+    view::{IntoView, View, data, view},
+};

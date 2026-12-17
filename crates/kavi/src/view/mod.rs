@@ -72,6 +72,8 @@
 //!   `_token` input for a form.
 //! - `session(key)`, `old(field, default)`, and `error(field, form=..)`, with
 //!   the `errors` and `form_errors` maps of a failed submission's messages.
+//! - `head()`, the page's head metadata as tags, as
+//!   [`head::render`](crate::head::render) renders them.
 //! - `csp_nonce()`, the nonce from [`use_csp_nonce`].
 //! - `attributes(attrs)`, the HTML attributes a macro component accepts, with
 //!   `merge(..)`, `only(..)`, `except(..)`, `has(name)`, and `get(name)`.
@@ -112,6 +114,7 @@ pub use crate::__view_data as data;
 use crate::{
     Error,
     context::{self, Context},
+    head::Head,
     http::{IntoResponse, Response, StatusCode, response::html_response, sse::Event},
 };
 
@@ -131,6 +134,8 @@ pub struct View {
     /// The type a derived view was made from, named in errors in place of
     /// where it was made.
     typed: Option<&'static str>,
+    /// The page's own head metadata.
+    head: Option<Arc<Head>>,
 }
 
 /// Creates a view of the template `name` with `data`.
@@ -152,6 +157,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         status: None,
         location: Location::caller(),
         typed: None,
+        head: None,
     }
 }
 
@@ -183,6 +189,15 @@ pub trait IntoView {
     {
         self.into_view().fragment_if(condition, block)
     }
+
+    /// Sets the page's head metadata, as [`View::with_head`] does.
+    #[inline]
+    fn with_head(self, head: impl Into<Head>) -> View
+    where
+        Self: Sized,
+    {
+        self.into_view().with_head(head)
+    }
 }
 
 impl IntoView for View {
@@ -209,6 +224,37 @@ impl View {
     #[inline]
     pub fn fragment_if(self, condition: bool, block: impl Into<String>) -> Self {
         if condition { self.fragment(block) } else { self }
+    }
+
+    /// Sets the page's head metadata: its title, description, social cards,
+    /// and structured data, which `{{ head() }}` renders in the layout.
+    ///
+    /// ```rust
+    /// use kavi::head::Head;
+    /// use kavi::view::{View, view};
+    ///
+    /// fn about() -> View {
+    ///     view("about", ()).with_head(Head::new().title("About").description("Who we are."))
+    /// }
+    /// ```
+    ///
+    /// It takes precedence over the defaults, the route's head, and
+    /// [`head::merge`](crate::head::merge), and calls stack, later winning. A
+    /// model can describe its page with `impl From<&Product> for Head`.
+    pub fn with_head(mut self, head: impl Into<Head>) -> Self {
+        let head = head.into();
+        self.head = Some(Arc::new(match self.head.take() {
+            Some(existing) => Arc::unwrap_or_clone(existing).overlay(head),
+            None => head,
+        }));
+        self
+    }
+
+    /// Returns the page's own head metadata, if it has any.
+    #[inline]
+    #[must_use]
+    pub fn head(&self) -> Option<&Head> {
+        self.head.as_deref()
     }
 
     /// Responds with another status, such as `422 Unprocessable Content`.
@@ -263,7 +309,8 @@ impl View {
     fn render_as(&self, format: Format) -> Result<String, Error> {
         let started = std::time::Instant::now();
         let context = context::current()?;
-        let rendered = render(&context, self, format).map_err(|error| error.context(self.at()));
+        let rendered = crate::head::rendering(&context, self.head.clone(), || render(&context, self, format))
+            .map_err(|error| error.context(self.at()));
         if rendered.is_ok() {
             tracing::debug!(
                 target: "kavi::view",
@@ -299,6 +346,7 @@ impl View {
             name: self.name,
             data: Arc::new(self.data),
             fragment: self.block,
+            head: self.head,
         });
         Ok(response)
     }
@@ -338,6 +386,7 @@ pub struct RenderedView {
     name: String,
     data: Arc<ViewData>,
     fragment: Option<String>,
+    head: Option<Arc<Head>>,
 }
 
 impl RenderedView {
@@ -360,6 +409,12 @@ impl RenderedView {
     #[must_use]
     pub fn fragment(&self) -> Option<&str> {
         self.fragment.as_deref()
+    }
+
+    /// Returns the view's own head metadata, if it had any.
+    #[must_use]
+    pub fn head(&self) -> Option<&Head> {
+        self.head.as_deref()
     }
 }
 

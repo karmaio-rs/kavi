@@ -64,6 +64,8 @@ pub struct Configuration {
     logging: Vec<LoggingHook>,
     #[cfg(feature = "views")]
     views: Vec<ViewsHook>,
+    #[cfg(feature = "views")]
+    heads: Vec<HeadHook>,
     hooks: Hooks,
     errors: Errors,
     environment: Option<Environment>,
@@ -84,6 +86,9 @@ type LoggingHook = Box<dyn FnOnce(&mut LogLayers, &Config) + Send>;
 /// Configures views, once per process.
 #[cfg(feature = "views")]
 type ViewsHook = Box<dyn FnOnce(&mut crate::view::ViewConfig, &Config) + Send>;
+/// Configures head metadata, once per process.
+#[cfg(feature = "views")]
+type HeadHook = Box<dyn FnOnce(&mut crate::head::HeadConfig, &Config) + Send>;
 
 /// An application hook run on every worker after the providers boot.
 pub(super) trait Booted: Send + Sync {
@@ -109,6 +114,8 @@ impl Configuration {
             logging: Vec::new(),
             #[cfg(feature = "views")]
             views: Vec::new(),
+            #[cfg(feature = "views")]
+            heads: Vec::new(),
             hooks: Hooks::default(),
             errors: Errors::default(),
             environment: None,
@@ -194,6 +201,37 @@ impl Configuration {
         configure: impl FnOnce(&mut crate::view::ViewConfig, &Config) + Send + 'static,
     ) -> Self {
         self.views.push(Box::new(configure));
+        self
+    }
+
+    /// Configures head metadata: the defaults every page starts from, and the
+    /// metadata of error pages. Available with the `views` feature.
+    ///
+    /// It runs once per process, after every provider's
+    /// [`head`](crate::Provider::head). Several hooks run in order.
+    ///
+    /// ```rust
+    /// use kavi::head::{Head, OgType, Robots, TwitterCard};
+    /// use kavi::http::StatusCode;
+    ///
+    /// let configuration = kavi::Application::configure().with_head(|head, _config| {
+    ///     head.defaults(
+    ///         Head::new()
+    ///             .description("Build something great.")
+    ///             .canonical()
+    ///             .og_type(OgType::Website)
+    ///             .twitter_card(TwitterCard::SummaryLargeImage),
+    ///     );
+    ///     head.errors(Head::new().robots([Robots::NoIndex, Robots::Follow]));
+    ///     head.error(
+    ///         StatusCode::NOT_FOUND,
+    ///         Head::new().description("The page you are looking for could not be found."),
+    ///     );
+    /// });
+    /// ```
+    #[cfg(feature = "views")]
+    pub fn with_head(mut self, configure: impl FnOnce(&mut crate::head::HeadConfig, &Config) + Send + 'static) -> Self {
+        self.heads.push(Box::new(configure));
         self
     }
 
@@ -442,7 +480,10 @@ impl Configuration {
         #[cfg(feature = "views")]
         {
             let views = self.views(&config)?;
-            register_views(&mut Registrar::new(&config, &mut pending, "the framework"), views);
+            let heads = self.heads(&config)?;
+            let mut registrar = Registrar::new(&config, &mut pending, "the framework");
+            register_views(&mut registrar, views);
+            registrar.instance(heads);
         }
         for provider in &self.providers {
             provider.register(&mut Registrar::new(&config, &mut pending, provider.name()));
@@ -492,6 +533,24 @@ impl Configuration {
             configure(&mut views, config);
         }
         views.finish(app)
+    }
+
+    #[cfg(feature = "views")]
+    fn heads(&mut self, config: &Config) -> Result<crate::head::Heads, Error> {
+        let app = config.get::<AppConfig>().ok_or_else(|| {
+            Error::message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the `app` config section isn't loaded",
+            )
+        })?;
+        let mut head = crate::head::HeadConfig::new();
+        for provider in &self.providers {
+            provider.head(&mut head, config);
+        }
+        for configure in std::mem::take(&mut self.heads) {
+            configure(&mut head, config);
+        }
+        head.finish(app)
     }
 
     /// Resolves the environment and loads every declared section, once.

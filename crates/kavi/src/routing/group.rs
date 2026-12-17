@@ -3,7 +3,7 @@ use std::{any::TypeId, panic::Location};
 use super::{
     RouteFile, Router,
     pattern::join,
-    route::{ConstraintSpec, MiddlewareOp, ScopedBindings, constraint_helpers, set_constraint},
+    route::{ConstraintSpec, MiddlewareOp, RouteHead, ScopedBindings, constraint_helpers, set_constraint},
 };
 use crate::dispatch::{IntoMiddleware, Middleware};
 
@@ -46,6 +46,8 @@ pub(super) struct GroupSettings {
     pub(super) scoped_bindings: Option<ScopedBindings>,
     /// The route file the group's routes belong to.
     pub(super) file: Option<RouteFile>,
+    /// Head metadata over the enclosing scope's.
+    pub(super) head: RouteHead,
 }
 
 impl<'a> RouteGroup<'a> {
@@ -54,6 +56,15 @@ impl<'a> RouteGroup<'a> {
             router,
             settings: GroupSettings::default(),
         }
+    }
+
+    /// Sets head metadata for the group's routes, over the enclosing group's.
+    /// A route's own head, and an inner group's, take precedence. Available
+    /// with the `views` feature.
+    #[cfg(feature = "views")]
+    pub fn with_head(mut self, head: crate::head::Head) -> Self {
+        self.settings.head = super::route::layer_head(&self.settings.head.take(), Some(head));
+        self
     }
 
     /// Prefixes the URIs of the group's routes.

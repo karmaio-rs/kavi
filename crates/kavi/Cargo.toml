@@ -26,7 +26,7 @@ session = ["cookies", "crypt", "dep:subtle"]
 typed-headers = ["dep:headers"]
 uuid = ["dep:uuid"]
 server = ["karmaio/net"]
-views = ["dep:minijinja"]
+views = ["dep:minijinja", "dep:indexmap"]
 
 [dependencies]
 # Core dependencies
@@ -67,6 +67,7 @@ vakya = { version = "0.1.0", features = ["http1", "client", "server", "fs"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 # View dependencies
+indexmap = { version = "2", optional = true }
 minijinja = { version = "3.1", optional = true, features = ["serde", "multi_template", "loop_controls", "json", "urlencode", "preserve_order"] }
 
 # Type Dependencies

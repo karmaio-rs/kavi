@@ -138,3 +138,14 @@ impl IntoResponse for Html {
         html_response(self.0)
     }
 }
+
+/// Whether `name` can be written as an HTML attribute name without changing
+/// the tag: not empty, and no whitespace, control characters, quotes, `<`,
+/// `>`, `/`, or `=`.
+#[cfg(feature = "views")]
+pub(crate) fn is_attribute_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '/' | '='))
+}

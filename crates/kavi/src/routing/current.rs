@@ -91,7 +91,6 @@ impl<'a> CurrentRoute<'a> {
         self.info.location()
     }
 
-    /// Returns the route's catalog entry.
     /// Returns the route file the route was declared in, as
     /// [`RouteInfo::file`] does.
     #[inline]
@@ -99,6 +98,14 @@ impl<'a> CurrentRoute<'a> {
         self.info.file()
     }
 
+    /// Returns the route's head metadata, with its groups' beneath it.
+    #[cfg(feature = "views")]
+    #[inline]
+    pub(crate) fn head(&self) -> Option<&'a crate::head::Head> {
+        self.info.head()
+    }
+
+    /// Returns the route's catalog entry.
     #[inline]
     pub fn info(&self) -> &'a RouteInfo {
         self.info

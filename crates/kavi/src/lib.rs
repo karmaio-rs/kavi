@@ -60,6 +60,8 @@ pub mod crypt;
 pub mod dispatch;
 pub mod errors;
 pub mod foundation;
+#[cfg(feature = "views")]
+pub mod head;
 pub mod http;
 pub mod logging;
 pub mod prelude;

@@ -7,7 +7,7 @@ use minijinja::{
     value::{Enumerator, Kwargs, Object, ObjectRepr, Value, ValueKind, from_args},
 };
 
-use crate::http::html::push_escaped;
+use crate::http::html::{is_attribute_name, push_escaped};
 
 /// One attribute's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +58,7 @@ impl Attributes {
     }
 
     fn set(&mut self, name: String, value: &Value) -> Result<(), Error> {
-        if !valid_name(&name) {
+        if !is_attribute_name(&name) {
             return Err(Error::new(
                 ErrorKind::InvalidOperation,
                 format!("`{name}` isn't a valid attribute name"),
@@ -131,15 +131,6 @@ impl Attributes {
         }
         markup
     }
-}
-
-/// Whether `name` can be written as an attribute name without changing the
-/// tag: no whitespace, control characters, quotes, `<`, `>`, `/`, or `=`.
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '/' | '='))
 }
 
 fn join(first: &str, second: &str, separator: &str) -> String {

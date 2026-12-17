@@ -9,7 +9,10 @@ use super::{
     pattern::join,
     redirect::RedirectTo,
     resource::ResourceDeclaration,
-    route::{ConstraintSpec, MiddlewareOp, RouteDeclaration, ScopedBindings, Target, set_constraint},
+    route::{
+        ConstraintSpec, MiddlewareOp, RouteDeclaration, RouteHead, ScopedBindings, Target, layer_head, set_constraint,
+        take_invalid_head,
+    },
     table::Endpoint,
 };
 use crate::{
@@ -171,6 +174,7 @@ impl Router {
             constraints: Vec::new(),
             middleware: Vec::new(),
             scoped_bindings: None,
+            head: RouteHead::default(),
             location: Location::caller(),
         })
     }
@@ -226,6 +230,7 @@ impl Router {
             constraints: Vec::new(),
             middleware: Vec::new(),
             scoped_bindings: None,
+            head: RouteHead::default(),
             location: Location::caller(),
         })
     }
@@ -253,6 +258,7 @@ impl Router {
             constraints: Vec::new(),
             middleware: Vec::new(),
             scoped_bindings: None,
+            head: RouteHead::default(),
             location: Location::caller(),
         })
     }
@@ -281,6 +287,7 @@ impl Router {
             constraints: Vec::new(),
             middleware: Vec::new(),
             scoped_bindings: None,
+            head: RouteHead::default(),
             location: Location::caller(),
         })
     }
@@ -330,6 +337,21 @@ impl Router {
     /// parents, as [`RouteGroup::without_scoped_bindings`] describes.
     pub fn without_scoped_bindings(&mut self) -> RouteGroup<'_> {
         RouteGroup::new(self).without_scoped_bindings()
+    }
+
+    /// Starts a group whose routes share head metadata, as
+    /// [`RouteGroup::with_head`] describes:
+    ///
+    /// ```rust,ignore
+    /// route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route| {
+    ///     route.get("/dashboard", admin::dashboard).with_head(Head::new().title("Dashboard"));
+    /// });
+    /// ```
+    ///
+    /// Available with the `views` feature.
+    #[cfg(feature = "views")]
+    pub fn with_head(&mut self, head: crate::head::Head) -> RouteGroup<'_> {
+        RouteGroup::new(self).with_head(head)
     }
 
     /// Groups routes that share only the settings of the enclosing group.
@@ -397,6 +419,7 @@ impl Router {
                 chain: &table_chain,
                 scoped_bindings: ScopedBindings::default(),
                 file: None,
+                head: &RouteHead::default(),
             },
         );
 
@@ -452,6 +475,8 @@ pub(super) struct Inherited<'a> {
     pub(super) scoped_bindings: ScopedBindings,
     /// The route file the scope belongs to.
     pub(super) file: Option<RouteFile>,
+    /// The enclosing groups' head metadata.
+    pub(super) head: &'a RouteHead,
 }
 
 /// Walks one worker's declarations, binding handlers and describing routes.
@@ -485,7 +510,11 @@ impl Compiler<'_> {
     }
 
     /// Describes a route whose middleware chain is complete, and binds its controller.
-    pub(super) fn add_route(&mut self, route: RouteDeclaration, chain: Vec<usize>, scope: &Inherited<'_>) {
+    pub(super) fn add_route(&mut self, mut route: RouteDeclaration, chain: Vec<usize>, scope: &Inherited<'_>) {
+        let path = join(scope.prefix, &route.path);
+        if let Some(problem) = take_invalid_head(&mut route.head, &path, route.location) {
+            self.problems.push(problem);
+        }
         let mut constraints = scope.constraints.to_vec();
         for constraint in route.constraints {
             set_constraint(&mut constraints, constraint);
@@ -532,6 +561,7 @@ impl Compiler<'_> {
             middleware,
             scoped_bindings: route.scoped_bindings.unwrap_or(scope.scoped_bindings),
             file: scope.file,
+            head: layer_head(scope.head, route.head),
             location: route.location,
         };
         self.routes.push((spec, endpoint));
@@ -563,6 +593,11 @@ impl Compiler<'_> {
         }
         let mut chain = scope.chain.to_vec();
         self.apply(&mut chain, settings.middleware);
+        let mut own = settings.head;
+        if let Some(problem) = take_invalid_head(&mut own, &prefix, location) {
+            self.problems.push(problem);
+        }
+        let head = layer_head(scope.head, own);
         self.compile(
             declarations,
             &Inherited {
@@ -573,6 +608,7 @@ impl Compiler<'_> {
                 chain: &chain,
                 scoped_bindings: settings.scoped_bindings.unwrap_or(scope.scoped_bindings),
                 file: settings.file.or(scope.file),
+                head: &head,
             },
         );
     }

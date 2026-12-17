@@ -230,6 +230,33 @@ impl Router {
         })
     }
 
+    /// Renders a view for `GET` requests, for a page with no logic behind it,
+    /// such as an about page whose content lives in its template.
+    ///
+    /// ```rust,ignore
+    /// route.view("/about", "about");
+    /// ```
+    ///
+    /// The view receives only the data shared with every view; for more,
+    /// write a controller. A view route has no controller to link to, so link
+    /// to it by its URI. Available with the `views` feature.
+    #[cfg(feature = "views")]
+    #[track_caller]
+    pub fn view(&mut self, path: &str, name: &str) -> Route<'_> {
+        self.push_route(RouteDeclaration {
+            path: path.to_owned(),
+            methods: vec![Method::GET],
+            controller: defer_controller(super::redirect::ViewRoute::new(name)),
+            params: ParamFields::Untyped,
+            target: Target::View { name: name.to_owned() },
+            fallback: false,
+            constraints: Vec::new(),
+            middleware: Vec::new(),
+            scoped_bindings: None,
+            location: Location::caller(),
+        })
+    }
+
     /// Handles `GET` and `HEAD` requests that match no route, instead of
     /// responding with a `404`.
     ///

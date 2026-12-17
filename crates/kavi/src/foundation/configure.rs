@@ -62,6 +62,8 @@ pub struct Configuration {
     services: Vec<RegisterHook>,
     swaps: Vec<RegisterHook>,
     logging: Vec<LoggingHook>,
+    #[cfg(feature = "views")]
+    views: Vec<ViewsHook>,
     hooks: Hooks,
     errors: Errors,
     environment: Option<Environment>,
@@ -79,6 +81,9 @@ type SectionsHook = Box<dyn FnOnce(&mut Sections) + Send>;
 type RegisterHook = Box<dyn FnOnce(&mut Registrar<'_>) + Send>;
 /// Adds log layers, once per process.
 type LoggingHook = Box<dyn FnOnce(&mut LogLayers, &Config) + Send>;
+/// Configures views, once per process.
+#[cfg(feature = "views")]
+type ViewsHook = Box<dyn FnOnce(&mut crate::view::ViewConfig, &Config) + Send>;
 
 /// An application hook run on every worker after the providers boot.
 pub(super) trait Booted: Send + Sync {
@@ -102,6 +107,8 @@ impl Configuration {
             services: Vec::new(),
             swaps: Vec::new(),
             logging: Vec::new(),
+            #[cfg(feature = "views")]
+            views: Vec::new(),
             hooks: Hooks::default(),
             errors: Errors::default(),
             environment: None,
@@ -163,6 +170,30 @@ impl Configuration {
     /// ```
     pub fn with_logging(mut self, add: impl FnOnce(&mut LogLayers, &Config) + Send + 'static) -> Self {
         self.logging.push(Box::new(add));
+        self
+    }
+
+    /// Configures views: namespaces, data shared with every view, and
+    /// template filters and functions. Available with the `views` feature.
+    ///
+    /// It runs once per process, after every provider's
+    /// [`views`](crate::Provider::views). Several hooks run in order.
+    ///
+    /// ```rust
+    /// let configuration = kavi::Application::configure().with_views(|views, config| {
+    ///     views
+    ///         .share("app_env", config.get::<kavi::config::AppConfig>().map(|app| app.env.as_str()))
+    ///         .minijinja(|environment| {
+    ///             environment.add_function("year", || jiff::Zoned::now().year());
+    ///         });
+    /// });
+    /// ```
+    #[cfg(feature = "views")]
+    pub fn with_views(
+        mut self,
+        configure: impl FnOnce(&mut crate::view::ViewConfig, &Config) + Send + 'static,
+    ) -> Self {
+        self.views.push(Box::new(configure));
         self
     }
 
@@ -408,6 +439,11 @@ impl Configuration {
             }
         }
         register_framework(&mut Registrar::new(&config, &mut pending, "the framework"));
+        #[cfg(feature = "views")]
+        {
+            let views = self.views(&config)?;
+            register_views(&mut Registrar::new(&config, &mut pending, "the framework"), views);
+        }
         for provider in &self.providers {
             provider.register(&mut Registrar::new(&config, &mut pending, provider.name()));
         }
@@ -439,6 +475,25 @@ impl Configuration {
 }
 
 impl Configuration {
+    /// Runs every provider's and the application's view hooks.
+    #[cfg(feature = "views")]
+    fn views(&mut self, config: &Config) -> Result<crate::view::Views, Error> {
+        let app = config.get::<AppConfig>().ok_or_else(|| {
+            Error::message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the `app` config section isn't loaded",
+            )
+        })?;
+        let mut views = crate::view::ViewConfig::new(app.base_path(""));
+        for provider in &self.providers {
+            provider.views(&mut views, config);
+        }
+        for configure in std::mem::take(&mut self.views) {
+            configure(&mut views, config);
+        }
+        views.finish(app)
+    }
+
     /// Resolves the environment and loads every declared section, once.
     pub(super) fn load_config(&mut self) -> Result<Arc<Config>, Error> {
         if let Some(config) = &self.config {
@@ -492,6 +547,16 @@ fn register_framework(services: &mut Registrar<'_>) {
     #[cfg(feature = "session")]
     crate::session::drivers::register(services);
     let _ = services;
+}
+
+/// Registers the views' configuration, and each worker's template environments.
+#[cfg(feature = "views")]
+fn register_views(services: &mut Registrar<'_>, views: crate::view::Views) {
+    services.instance(views);
+    services.singleton_with::<crate::view::Environments>(async |resolver| {
+        let views = resolver.owned::<crate::view::Views>().await?;
+        Ok(crate::view::Environments::new(views))
+    });
 }
 
 /// Reads the process environment with the base directory's `.env` file beneath it.

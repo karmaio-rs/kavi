@@ -32,6 +32,7 @@ pub mod body;
 #[cfg(feature = "cookies")]
 pub mod cookies;
 pub mod extract;
+pub(crate) mod html;
 pub mod input;
 #[cfg(feature = "typed-headers")]
 #[doc(inline)]

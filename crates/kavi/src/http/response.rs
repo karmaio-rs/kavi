@@ -5,8 +5,9 @@
 //! application implements it for.
 //!
 //! The body types serve both directions: [`Json`], [`Text`], and [`Bytes`]
-//! are also extractors. [`Text`] and [`Html`] select a media type for an
-//! owned or streaming body, and [`Json`] serializes application data, with
+//! are also extractors. [`Text`] selects a media type for an owned or
+//! streaming body, [`Html`] sends trusted markup, and [`Json`] serializes
+//! application data, with
 //! [`Json::try_into_response`] exposing serialization failures. [`Created`]
 //! responds with `201` and JSON. [`ResponseExt`] adjusts the status, headers,
 //! and cookies of any response.
@@ -24,6 +25,7 @@ mod parts;
 mod redirect;
 pub(crate) mod streamed;
 
+pub use super::html::Html;
 pub use channel::{ClientGone, Sender};
 pub use file::{Disposition, File, RangePolicy};
 pub use parts::{ResponseExt, WithParts};
@@ -264,20 +266,6 @@ struct ConversionFailure;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StatusFixed;
 
-/// An HTML response with `text/html; charset=utf-8` and a 200 status.
-///
-/// Pass already-rendered HTML as any owned or streaming body implementing
-/// `Into<Body>`. This type does not render templates or escape HTML.
-///
-/// ```rust
-/// use kavi::http::{Html, IntoResponse, header};
-///
-/// let response = Html("<h1>Hello</h1>").into_response();
-/// assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
-/// ```
-#[derive(Clone, Debug)]
-pub struct Html<B = String>(pub B);
-
 /// A `201 Created` response with a JSON body.
 ///
 /// Attach the new resource's URL with
@@ -311,6 +299,12 @@ impl<T: serde::Serialize> Json<T> {
 /// A response with no content.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoContent;
+
+/// Responds with HTML markup, for [`Html`] and rendered views.
+#[inline]
+pub(crate) fn html_response(markup: String) -> Response {
+    with_content_type(markup.into(), HTML)
+}
 
 fn with_content_type(body: Body, content_type: &'static str) -> Response {
     build(body, StatusCode::OK, Some(content_type))
@@ -434,13 +428,6 @@ impl<B: Into<Body>> IntoResponse for Text<B> {
     #[inline]
     fn into_response(self) -> Response {
         with_content_type(self.0.into(), TEXT)
-    }
-}
-
-impl<B: Into<Body>> IntoResponse for Html<B> {
-    #[inline]
-    fn into_response(self) -> Response {
-        with_content_type(self.0.into(), HTML)
     }
 }
 

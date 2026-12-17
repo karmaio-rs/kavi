@@ -14,6 +14,7 @@ mod provider;
 mod resource;
 mod section;
 mod service;
+mod view;
 
 /// Implements `kavi::Provider`, registering each field as an instance.
 ///
@@ -294,6 +295,38 @@ pub fn derive_input_field(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Section, attributes(env, section))]
 pub fn derive_section(input: TokenStream) -> TokenStream {
     section::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Implements `kavi::view::IntoView` and `IntoResponse`, making a struct a
+/// view rendered from the template `#[view("users.index")]` names.
+///
+/// Every field becomes a template variable, so a handler returning the struct
+/// is checked by the compiler to supply them all. The struct must derive
+/// `serde::Serialize` as well, `#[derive(Serialize, View)]`, and its field
+/// options such as `rename` and `skip` apply. A generic struct is a view when
+/// it serializes. `#[view(name = "users.index", crate = "framework_alias")]`
+/// supports a renamed Kavi crate.
+#[proc_macro_derive(View, attributes(view))]
+pub fn derive_view(input: TokenStream) -> TokenStream {
+    view::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Compiles the files under a directory, relative to the crate's manifest,
+/// into the binary, as a `kavi::support::Embedded`.
+///
+/// A package embeds the views it ships, so a deployed application has them
+/// without the package's sources: `views.namespace("billing",
+/// kavi::embed!("resources/views"))`. Hidden files are left out. Editing an
+/// embedded file rebuilds the crate; adding one needs a rebuild of its own.
+/// `kavi::embed!("resources/views", crate = "framework_alias")` supports a
+/// renamed Kavi crate.
+#[proc_macro]
+pub fn embed(input: TokenStream) -> TokenStream {
+    view::embed(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

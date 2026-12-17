@@ -180,6 +180,13 @@ impl fmt::Debug for Values<'_> {
 }
 
 impl<'a> Values<'a> {
+    /// Creates values from positional values and named ones, such as a
+    /// template's arguments.
+    #[cfg(feature = "views")]
+    pub(crate) fn from_parts(positional: Vec<Value<'a>>, named: Vec<(String, Value<'a>)>) -> Self {
+        Self { positional, named }
+    }
+
     /// Takes the value for a capture: the one named after it, or else the next
     /// positional value.
     fn take(&mut self, name: &str) -> Option<Value<'a>> {
@@ -255,6 +262,16 @@ pub trait RouteArgs<K: ParamsKind> {
     fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
     where
         Self: 'a;
+}
+
+impl RouteArgs<Untyped> for Values<'_> {
+    #[inline]
+    fn into_values<'a>(self) -> Result<Values<'a>, UrlError>
+    where
+        Self: 'a,
+    {
+        Ok(self)
+    }
 }
 
 impl RouteArgs<Untyped> for () {

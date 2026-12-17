@@ -71,6 +71,8 @@ pub mod support;
 pub mod task;
 pub mod url;
 pub mod validation;
+#[cfg(feature = "views")]
+pub mod view;
 
 pub use config::paths;
 pub use config::section as config;
@@ -79,7 +81,7 @@ pub use foundation::Error;
 pub use foundation::{
     Application, Blueprint, DefaultErrorHandler, ErrorContext, ErrorHandler, HttpStatus, OrAbort, PanicError,
 };
-pub use kavi_macros::{HttpStatus, Provider, controller, middleware, scoped, shared, singleton};
+pub use kavi_macros::{HttpStatus, Provider, controller, embed, middleware, scoped, shared, singleton};
 pub use services::{Provider, service};
 
 /// Items generated code refers to. Not public API.

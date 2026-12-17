@@ -241,6 +241,15 @@ impl Event {
         Self::default().event(name).data(data)
     }
 
+    /// Creates an event that is invalid for `reason`, which a stream reports
+    /// and skips.
+    #[cfg(feature = "views")]
+    pub(crate) fn invalid(reason: impl Into<String>) -> Self {
+        let mut event = Self::default();
+        event.fail(reason.into());
+        event
+    }
+
     /// Sets the event's data, including an empty string or multiple lines.
     pub fn data(mut self, text: impl AsRef<str>) -> Self {
         if !self.claim(DATA, "the event's data was already set") {

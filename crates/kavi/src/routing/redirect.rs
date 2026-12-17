@@ -253,3 +253,30 @@ impl Controller for RedirectTo {
 #[derive(Debug, thiserror::Error)]
 #[error("invalid redirect destination: {0}")]
 struct InvalidDestination(String);
+
+/// Renders a view for a route without a controller of its own.
+#[cfg(feature = "views")]
+pub(super) struct ViewRoute {
+    name: String,
+}
+
+#[cfg(feature = "views")]
+impl ViewRoute {
+    pub(super) fn new(name: &str) -> Self {
+        Self { name: name.to_owned() }
+    }
+}
+
+#[cfg(feature = "views")]
+impl Controller for ViewRoute {
+    type Params = Untyped;
+
+    #[inline]
+    fn name(&self) -> &'static str {
+        "view"
+    }
+
+    async fn handle(&self, _: &mut Request, _: Dependencies<'_>) -> Result<Response, Error> {
+        crate::view::view(self.name.as_str(), ()).into_outcome()
+    }
+}

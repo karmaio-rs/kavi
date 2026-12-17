@@ -70,6 +70,23 @@ pub trait Provider: Send + Sync + 'static {
         let _ = (logging, config);
     }
 
+    /// Configures views: a namespace for the views this package ships, data
+    /// shared with every view, and template filters and functions.
+    ///
+    /// It runs once per process, after config loads, before the
+    /// application's own [`with_views`](crate::foundation::Configuration::with_views).
+    /// Available with the `views` feature.
+    ///
+    /// ```rust,ignore
+    /// fn views(&self, views: &mut ViewConfig, _config: &Config) {
+    ///     views.namespace("billing", kavi::embed!("resources/views"));
+    /// }
+    /// ```
+    #[cfg(feature = "views")]
+    fn views(&self, views: &mut crate::view::ViewConfig, config: &Config) {
+        let _ = (views, config);
+    }
+
     /// Adds this provider's routes to a worker's router, before the
     /// application's route files. A package's fallback is replaced by an
     /// application fallback for the same domain and prefix.
@@ -97,6 +114,8 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn config(&self, sections: &mut Sections);
     fn register(&self, services: &mut Registrar<'_>);
     fn logging(&self, logging: &mut LogLayers, config: &Config);
+    #[cfg(feature = "views")]
+    fn views(&self, views: &mut crate::view::ViewConfig, config: &Config);
     fn routes(&self, router: &mut Router) -> Result<(), Error>;
     fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
 }
@@ -120,6 +139,12 @@ impl<P: Provider> ErasedProvider for P {
     #[inline]
     fn logging(&self, logging: &mut LogLayers, config: &Config) {
         Provider::logging(self, logging, config);
+    }
+
+    #[cfg(feature = "views")]
+    #[inline]
+    fn views(&self, views: &mut crate::view::ViewConfig, config: &Config) {
+        Provider::views(self, views, config);
     }
 
     #[inline]

@@ -22,3 +22,6 @@ pub use crate::{
     middleware,
     routing::Router,
 };
+
+#[cfg(feature = "views")]
+pub use crate::view::{IntoView, View, data, view};

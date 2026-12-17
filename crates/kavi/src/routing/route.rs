@@ -39,6 +39,9 @@ pub(super) enum Target {
     Controller,
     /// A redirect to another URI.
     Redirect { to: String, status: StatusCode },
+    /// A view rendered with the data shared with every view.
+    #[cfg(feature = "views")]
+    View { name: String },
 }
 
 /// One step in building a scope's middleware, in the order it was declared.
@@ -218,6 +221,9 @@ pub enum RouteTarget<'a> {
     Controller(&'static str),
     /// A redirect to another URI with a status.
     Redirect { to: &'a str, status: StatusCode },
+    /// A view, named by its template.
+    #[cfg(feature = "views")]
+    View(&'a str),
 }
 
 impl RouteInfo {
@@ -251,6 +257,8 @@ impl RouteInfo {
         match &self.target {
             Target::Controller => RouteTarget::Controller(self.handler_name),
             Target::Redirect { to, status } => RouteTarget::Redirect { to, status: *status },
+            #[cfg(feature = "views")]
+            Target::View { name } => RouteTarget::View(name),
         }
     }
 

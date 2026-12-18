@@ -28,7 +28,7 @@ use super::{
 /// The services of one worker, or of the process while shared services are built.
 ///
 /// A worker's registry is built at startup and doesn't change after boot:
-/// singletons are built eagerly in dependency order, lazy singletons on first
+/// worker services are built eagerly in dependency order, lazy ones on first
 /// use, and scoped services once per unit of work, inside its context.
 /// Handlers borrow services from it for the whole call. Nothing in it is
 /// `Send`, locked, or atomic, except the values shared by every worker.
@@ -40,7 +40,7 @@ pub struct Services {
     shutdowns: RefCell<Vec<LocalShutdown>>,
     /// Shared values built by this registry, in build order.
     built: RefCell<Vec<(usize, Arc<dyn SharedValue>)>>,
-    /// The worker's application, once assembled, so singleton factories run
+    /// The worker's application, once assembled, so worker factories run
     /// in a context of their own.
     app: RefCell<Weak<AppParts>>,
 }
@@ -140,7 +140,7 @@ impl<'s, 'r> Injector<'s, 'r> {
     }
 }
 
-/// Resolves services by type, for closures registered with `singleton_with` and similar.
+/// Resolves services by type, for closures registered with `worker_with` and similar.
 ///
 /// Each lookup is checked when it happens: a closure can't reach a service
 /// that lives shorter than its own binding, and a loop between closures is
@@ -200,7 +200,7 @@ impl Resolution<'_> {
 
 /// A binding being built, and the build that asked for it.
 ///
-/// A singleton's build context holds its frame, so an ambient lookup made by
+/// A worker service's build context holds its frame, so an ambient lookup made by
 /// the factory is checked as the factory's own: a cycle is reported instead
 /// of waiting forever, and a shorter-lived service is refused.
 pub(crate) struct Frame {
@@ -238,14 +238,14 @@ impl Services {
         }
     }
 
-    /// Records the worker's application, so singleton factories built from
+    /// Records the worker's application, so worker factories built from
     /// now on run inside a context of their own.
     pub(crate) fn attach(&self, app: &Rc<AppParts>) {
         *self.app.borrow_mut() = Rc::downgrade(app);
     }
 
     /// Describes a lookup made through the current context: inside a
-    /// singleton's factory, it is checked as that factory's own.
+    /// worker service's factory, it is checked as that factory's own.
     fn ambient(&self) -> Resolution<'static> {
         let frame = context::installed()
             .filter(|context| self.owns(context))
@@ -285,12 +285,12 @@ impl Services {
         self.build_where(|binding| binding.lifetime == Lifetime::Shared).await
     }
 
-    /// Builds every eager singleton, in registration order.
+    /// Builds every eager worker service, in registration order.
     ///
     /// # Errors
     /// Returns the first failure, with the failing service as context.
-    pub(crate) async fn build_singletons(&self) -> Result<(), Error> {
-        self.build_where(|binding| binding.lifetime == Lifetime::Singleton && !binding.lazy)
+    pub(crate) async fn build_workers(&self) -> Result<(), Error> {
+        self.build_where(|binding| binding.lifetime == Lifetime::Worker && !binding.lazy)
             .await
     }
 
@@ -303,7 +303,7 @@ impl Services {
         Ok(())
     }
 
-    /// Returns the shared values this registry built, by binding, and their build order.
+    /// Returns the shared services this registry built, by binding, and their build order.
     pub(crate) fn into_shared(self) -> (Vec<Option<Arc<dyn SharedValue>>>, Vec<usize>) {
         let mut values = vec![None; self.table.bindings.len()];
         let mut order = Vec::new();
@@ -340,7 +340,7 @@ impl Services {
     ///
     /// Use it in boot hooks. Handlers and factories declare their services as
     /// parameters instead, so they are checked when the application is built.
-    /// Inside a singleton's factory, the lookup is checked as the factory's
+    /// Inside a worker service's factory, the lookup is checked as the factory's
     /// own: a shorter-lived service or a cycle is an error.
     ///
     /// # Errors
@@ -380,8 +380,8 @@ impl Services {
 
     /// Returns an already-built service registered for `T`, without building anything.
     ///
-    /// Instances, config sections, shared services, and built singletons are
-    /// available; a lazy singleton that hasn't been used yet and scoped
+    /// Instances, config sections, shared services, and built worker services are
+    /// available; a lazy worker service that hasn't been used yet and scoped
     /// services are not.
     ///
     /// # Errors
@@ -520,7 +520,7 @@ impl Services {
             services: self,
             keys: &target.dependencies,
             resolution: Resolution {
-                // Only scoped factories see the request; a singleton outlives it.
+                // Only scoped factories see the request; others outlive it.
                 request: resolution.request.filter(|_| target.lifetime == Lifetime::Scoped),
                 frame: Some(Rc::clone(&frame)),
             },
@@ -529,12 +529,12 @@ impl Services {
         match &target.build {
             Build::Local(builder) => {
                 let built = builder.build(injector);
-                // A singleton outlives whatever unit of work first needed it,
+                // A worker service outlives whatever unit of work first needed it,
                 // so its factory runs in a context of its own, never in a
                 // request's. Scoped factories belong to their unit of work.
                 let app = self.app.borrow().upgrade();
                 let built = match app {
-                    Some(app) if target.lifetime == Lifetime::Singleton => {
+                    Some(app) if target.lifetime == Lifetime::Worker => {
                         let context = Context::building(app, frame);
                         context::within(&context, built).await
                     }
@@ -630,7 +630,7 @@ struct NoUnitOfWork {
     service: &'static str,
 }
 
-/// A per-worker service resolved while the process builds shared services.
+/// A worker service resolved while the process builds shared services.
 #[derive(Debug, thiserror::Error)]
 #[error("`{service}` is built on each worker, so a shared service can't depend on it")]
 struct Unavailable {

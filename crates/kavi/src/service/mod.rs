@@ -19,40 +19,53 @@
 //!
 //! pub struct HttpClient;
 //! pub struct Stripe { key: String }
+//! pub struct RateLimiter;
 //!
-//! #[kavi::service::singleton]
+//! #[kavi::service::worker]
 //! async fn http_client() -> Result<HttpClient, Error> {
 //!     Ok(HttpClient)
 //! }
 //!
-//! #[kavi::service::singleton]
+//! #[kavi::service::worker]
 //! async fn stripe(config: &StripeConfig, _http: &HttpClient) -> Result<Stripe, Error> {
 //!     Ok(Stripe { key: config.key.clone() })
+//! }
+//!
+//! #[kavi::service::shared]
+//! async fn rate_limiter() -> Result<RateLimiter, Error> {
+//!     Ok(RateLimiter)
 //! }
 //! ```
 //!
 //! | Attribute | Built | Can depend on |
 //! | --- | --- | --- |
 //! | `#[kavi::service::shared]` | Once per process, before the workers start. The value must be `Send + Sync`. | Config sections, instances, other shared services |
-//! | `#[kavi::service::singleton]` | Once per worker, eagerly at startup | The above and other singletons |
+//! | `#[kavi::service::worker]` | Once per worker, eagerly at startup | The above and other worker services |
 //! | `#[kavi::service::scoped]` | Once per unit of work, on first use. May take `&Request` first. | All of the above and other scoped services |
+//!
+//! A shared service is what other frameworks call a singleton: one value for
+//! the whole process, which every worker uses. Use it for state that must
+//! agree across the process, such as a rate limiter, or for large data that
+//! shouldn't be copied per worker. A worker service is built on each worker
+//! and needs neither `Send` nor locks: use it for connection pools, clients,
+//! and caches local to the worker.
 //!
 //! Register factories with [`Registrar::add`], already-built values with
 //! [`Registrar::instance`], and fakes with [`Registrar::swap`], or with
 //! [`Registrar::swap_shared`] for a fake that shared services depend on.
 //!
-//! A singleton outlives every request, so its factory never runs in one:
-//! whether it is built at startup or, when lazy, on first use, it runs in a
-//! [`crate::context::Context`] of its own without request information.
+//! A worker service outlives every request, so its factory never runs in
+//! one: whether it is built at startup or, when lazy, on first use, it runs
+//! in a [`crate::context::Context`] of its own without request information.
 //! Ambient lookups it makes, such as [`crate::service()`], are checked as its
 //! own dependencies are. Scoped factories run in their unit of work's
-//! context, and shared factories, built before any worker exists, run
-//! without one.
+//! context, and shared factories, which run before any worker exists,
+//! run without one.
 //!
 //! Factory options go in the attribute's parentheses:
 //!
-//! - `lazy` builds a singleton on first use instead of at startup. A failure
-//!   goes to the error pipeline, and the next use tries again.
+//! - `lazy` builds a worker service on first use instead of at startup. A
+//!   failure goes to the error pipeline, and the next use tries again.
 //! - `shutdown` calls the service's [`Shutdown`] implementation when its
 //!   worker, or for a shared service the process, shuts down, newest first.
 //! - `as = dyn Trait` also registers the service as that trait contract.
@@ -60,7 +73,7 @@
 //! - `crate = "framework_alias"` supports a renamed Kavi crate.
 //!
 //! Each service can also be injected as an owned handle with
-//! `#[dependency(clone)]`: `Rc<T>` for singletons and scoped services, and
+//! `#[dependency(clone)]`: `Rc<T>` for worker and scoped services, and
 //! `Arc<T>` for shared services, instances, and config sections.
 
 mod descriptor;
@@ -75,7 +88,7 @@ use std::{
 };
 
 pub use descriptor::Descriptor;
-pub use kavi_macros::{Provider, scoped, shared, singleton};
+pub use kavi_macros::{Provider, scoped, shared, worker};
 pub use provider::Provider;
 pub use registry::{Dependencies, Injector, Resolver, Services};
 pub use table::{Registrar, ServiceError, ServiceProblem};
@@ -94,7 +107,7 @@ pub enum Lifetime {
     /// Built once per process and shared by every worker.
     Shared,
     /// Built once per worker.
-    Singleton,
+    Worker,
     /// Built once per unit of work.
     Scoped,
 }
@@ -109,7 +122,7 @@ impl Lifetime {
         match self {
             Self::Instance => false,
             Self::Shared => matches!(other, Self::Instance | Self::Shared),
-            Self::Singleton => !matches!(other, Self::Scoped),
+            Self::Worker => !matches!(other, Self::Scoped),
             Self::Scoped => true,
         }
     }
@@ -120,7 +133,7 @@ impl fmt::Display for Lifetime {
         formatter.write_str(match self {
             Self::Instance => "an instance",
             Self::Shared => "shared (built once per process)",
-            Self::Singleton => "a singleton (built once per worker)",
+            Self::Worker => "a worker service (built once per worker)",
             Self::Scoped => "scoped (built once per unit of work)",
         })
     }
@@ -176,7 +189,7 @@ impl Eq for Requirement {}
 
 /// Releases a service's resources when its worker or the process shuts down.
 ///
-/// Opt in per factory with `#[kavi::service::singleton(shutdown)]` or
+/// Opt in per factory with `#[kavi::service::worker(shutdown)]` or
 /// `#[kavi::service::shared(shutdown)]`. Shutdowns run newest first, after serving has
 /// stopped, so a service shuts down before the services it depends on.
 #[allow(async_fn_in_trait)]
@@ -187,8 +200,8 @@ pub trait Shutdown {
 
 /// A registrable service factory.
 ///
-/// Implemented by the factories `#[kavi::service::singleton]`, `#[kavi::service::scoped]`, and
-/// `#[kavi::service::shared]` generate. Register one with [`Registrar::add`].
+/// Implemented by the factories `#[kavi::service::shared]`, `#[kavi::service::worker]`, and
+/// `#[kavi::service::scoped]` generate. Register one with [`Registrar::add`].
 pub trait Factory: 'static {
     /// The service the factory builds.
     type Service: ?Sized + 'static;

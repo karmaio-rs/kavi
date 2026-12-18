@@ -45,15 +45,15 @@ pub fn derive_provider(input: TokenStream) -> TokenStream {
 /// shuts down; `as = dyn Trait`, repeatable, also registers the service as that
 /// contract; `crate = "framework_alias"` supports a renamed Kavi crate.
 ///
-/// A singleton may depend on config sections, instances, shared services, and
-/// other singletons. The application checks this, along with missing
-/// dependencies and cycles, before anything is built.
+/// A worker service may depend on config sections, instances, shared services,
+/// and other worker services. The application checks this, along with
+/// missing dependencies and cycles, before anything is built.
 #[proc_macro_attribute]
-pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
+pub fn worker(args: TokenStream, input: TokenStream) -> TokenStream {
     service::expand(
         args.into(),
         parse_macro_input!(input as ItemFn),
-        service::Lifetime::Singleton,
+        service::Lifetime::Worker,
     )
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
@@ -62,7 +62,7 @@ pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Declares a service built once per unit of work, such as a request, on first use.
 ///
 /// Parameters, return values, and the generated factory follow
-/// [`macro@singleton`]. A scoped factory may also take `&Request`, which is
+/// [`macro@worker`]. A scoped factory may also take `&Request`, which is
 /// the current request; resolving such a service outside a request fails.
 /// Options: `as = dyn Trait` and `crate = "framework_alias"`. A scoped service
 /// may depend on every other kind of service.
@@ -80,9 +80,9 @@ pub fn scoped(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Declares a service built once per process, before the workers start, and shared by all of them.
 ///
 /// The service must be `Send + Sync`. Parameters, return values, and the
-/// generated factory follow [`macro@singleton`]. Options: `shutdown`,
-/// `as = dyn Trait`, and `crate = "framework_alias"`. A shared service may
-/// depend only on config sections, instances, and other shared services.
+/// generated factory follow [`macro@worker`]. Options: `shutdown`,
+/// `as = dyn Trait`, and `crate = "framework_alias"`. A shared service may depend
+/// only on config sections, instances, and other shared services.
 #[proc_macro_attribute]
 pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
     service::expand(
@@ -98,7 +98,7 @@ pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// Parameters are classified by position. Services come first: `&T` borrows a
 /// registered service, and `#[dependency(clone)] value: T` takes an owned
-/// handle, such as `Rc<T>` for a singleton or `Arc<T>` for a shared service.
+/// handle, such as `Rc<T>` for a worker service or `Arc<T>` for a shared service.
 /// The request comes last, as `request: &mut Request`.
 ///
 /// ```rust,ignore

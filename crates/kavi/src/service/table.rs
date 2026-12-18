@@ -30,7 +30,7 @@ use super::{
 /// pub struct Mailer;
 /// pub struct Limits { pub per_minute: u32 }
 ///
-/// #[kavi::service::singleton]
+/// #[kavi::service::worker]
 /// async fn mailer() -> Result<Mailer, Error> {
 ///     Ok(Mailer)
 /// }
@@ -68,7 +68,7 @@ impl<'a> Registrar<'a> {
         self.config
     }
 
-    /// Registers a factory declared with `#[kavi::service::singleton]`, `#[kavi::service::scoped]`, or `#[kavi::service::shared]`.
+    /// Registers a factory declared with `#[kavi::service::shared]`, `#[kavi::service::worker]`, or `#[kavi::service::scoped]`.
     ///
     /// Pass the factory by calling it: `services.add(stripe())`.
     #[track_caller]
@@ -84,18 +84,18 @@ impl<'a> Registrar<'a> {
         self.push(Descriptor::instance(type_name::<T>(), Arc::new(value)))
     }
 
-    /// Registers a per-core service built by a closure, eagerly on every worker.
+    /// Registers a worker service built by a closure, eagerly on every worker.
     ///
     /// This is the escape hatch for services that a typed factory can't
     /// describe. The closure resolves its dependencies through the
     /// [`Resolver`] while it runs, so they are checked then, still before the
     /// application serves anything.
     #[track_caller]
-    pub fn singleton_with<T: 'static>(
+    pub fn worker_with<T: 'static>(
         &mut self,
         build: impl for<'r> AsyncFn(&'r Resolver<'r>) -> Result<T, Error> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.push(Descriptor::closure(type_name::<T>(), Lifetime::Singleton, build))
+        self.push(Descriptor::closure(type_name::<T>(), Lifetime::Worker, build))
     }
 
     /// Registers a per-unit-of-work service built by a closure on first use.
@@ -109,7 +109,7 @@ impl<'a> Registrar<'a> {
         self.push(Descriptor::closure(type_name::<T>(), Lifetime::Scoped, build))
     }
 
-    /// Registers a per-process service built by a closure before the workers start.
+    /// Registers a shared service built by a closure before the workers start.
     #[track_caller]
     pub fn shared_with<T: Send + Sync + 'static>(
         &mut self,
@@ -123,8 +123,8 @@ impl<'a> Registrar<'a> {
     /// Use it in tests to install a fake: `services.swap::<Stripe>(Stripe::fake)`.
     /// The fake need not be `Send`, because each worker builds its own. When
     /// the replaced binding was shared by every worker, the fake is injected
-    /// through `Arc<T>` as the original was. Shared services can't depend on
-    /// a per-worker fake: swap their dependencies with [`Self::swap_shared`].
+    /// through `Arc<T>` as the original was. Shared services can't depend on a
+    /// per-worker fake: swap their dependencies with [`Self::swap_shared`].
     #[track_caller]
     pub fn swap<T: 'static>(&mut self, make: impl Fn() -> T + Send + Sync + 'static) -> &mut Self {
         self.push(Descriptor::swap(make))
@@ -349,7 +349,7 @@ impl Table {
                         let dependency = self.binding_of(key);
                         if dependency.swapped
                             && binding.lifetime == Lifetime::Shared
-                            && dependency.lifetime == Lifetime::Singleton
+                            && dependency.lifetime == Lifetime::Worker
                         {
                             problems.push(ServiceProblem::Swap {
                                 binding: describe(binding),
@@ -491,7 +491,7 @@ pub enum ServiceProblem {
         /// The dependency's lifetime.
         dependency_lifetime: Lifetime,
     },
-    /// A shared factory depends on a replacement built on each worker.
+    /// A shared service's factory depends on a replacement built on each worker.
     Swap {
         /// The factory and where it was registered.
         binding: String,

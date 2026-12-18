@@ -72,7 +72,7 @@ impl SessionBackend {
 ///     // `write` and `destroy`...
 /// }
 ///
-/// #[kavi::service::singleton]
+/// #[kavi::service::worker]
 /// async fn memcached_store() -> Result<MemcachedStore, Error> {
 ///     Ok(MemcachedStore)
 /// }
@@ -88,7 +88,7 @@ pub struct SessionDrivers<'r, 'a> {
 impl SessionDrivers<'_, '_> {
     /// Registers `factory`'s store as the driver `name`, case-insensitively.
     ///
-    /// `factory` is a `#[kavi::service::singleton]` or `#[kavi::service::shared]` factory whose
+    /// `factory` is a `#[kavi::service::worker]` or `#[kavi::service::shared]` factory whose
     /// service implements [`SessionStore`]. It is registered only when
     /// `SESSION_DRIVER` names this driver.
     #[track_caller]
@@ -101,7 +101,7 @@ impl SessionDrivers<'_, '_> {
             return self;
         }
         self.services.add(factory);
-        self.services.singleton_with::<SessionBackend>(async |resolver| {
+        self.services.worker_with::<SessionBackend>(async |resolver| {
             let store = resolver.owned::<F::Service>().await?;
             let (session, app) = configs(resolver.config())?;
             SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
@@ -135,13 +135,13 @@ pub(crate) fn register(services: &mut Registrar<'_>) {
     };
     match session.driver.clone() {
         SessionDriver::Cookie => {
-            services.singleton_with::<SessionBackend>(async |resolver| {
+            services.worker_with::<SessionBackend>(async |resolver| {
                 let (session, app) = configs(resolver.config())?;
                 SessionBackend::new(BackendKind::Cookie, session, app)
             });
         }
         SessionDriver::File => {
-            services.singleton_with::<SessionBackend>(async |resolver| {
+            services.worker_with::<SessionBackend>(async |resolver| {
                 let (session, app) = configs(resolver.config())?;
                 let store = FileStore::new(session.files_path(app));
                 SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
@@ -149,14 +149,14 @@ pub(crate) fn register(services: &mut Registrar<'_>) {
         }
         SessionDriver::Memory => {
             services.instance(MemoryStore::default());
-            services.singleton_with::<SessionBackend>(async |resolver| {
+            services.worker_with::<SessionBackend>(async |resolver| {
                 let store = resolver.owned::<MemoryStore>().await?;
                 let (session, app) = configs(resolver.config())?;
                 SessionBackend::new(BackendKind::Store(Rc::new(store)), session, app)
             });
         }
         SessionDriver::Custom(name) => {
-            services.singleton_with::<SessionBackend>(async move |_| Err(Error::internal(UnknownDriver(name.clone()))));
+            services.worker_with::<SessionBackend>(async move |_| Err(Error::internal(UnknownDriver(name.clone()))));
         }
     }
 }

@@ -103,14 +103,14 @@ impl Blueprint {
     ///
     /// In order: each provider's and the application's routes and middleware
     /// are compiled and every service they declare is checked, the worker's
-    /// singletons are built eagerly, each factory inside a context of its
+    /// worker services are built eagerly, each factory inside a context of its
     /// own, and then each provider's `boot` and the application's `booted`
     /// hooks run inside a context. Call it once on each worker, inside that
     /// worker's Karmaio runtime.
     ///
     /// # Errors
     /// Returns invalid routes, every handler whose services aren't
-    /// registered, the first singleton that fails to build, or a failed boot
+    /// registered, the first worker service that fails to build, or a failed boot
     /// hook. The worker's services built before a failure are shut down first.
     pub async fn build(&self) -> Result<Application, Error> {
         let inner = &*self.0;
@@ -120,10 +120,10 @@ impl Blueprint {
             &inner.shared,
         ));
         // Routes only need the binding table, so they are checked before
-        // anything is built, and the singletons' factories can run in
+        // anything is built, and the worker services' factories can run in
         // contexts of the assembled application.
         let application = self.assemble(&services)?;
-        if let Err(error) = services.build_singletons().await {
+        if let Err(error) = services.build_workers().await {
             application.shutdown().await;
             return Err(error);
         }
@@ -226,7 +226,7 @@ impl fmt::Debug for Blueprint {
     }
 }
 
-/// Shuts down shared values in reverse build order.
+/// Shuts down shared services in reverse build order.
 pub(super) async fn shut_down_shared(shared: &[Option<Arc<dyn SharedValue>>], order: &[usize]) {
     for &binding in order.iter().rev() {
         if let Some(value) = &shared[binding]

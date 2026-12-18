@@ -19,7 +19,7 @@ use super::{Registrar, Services, value::LocalFuture};
 /// 2. [`Self::register`] registers services. Once per process, after config
 ///    loads, so registration may read it.
 /// 3. [`Self::routes`] adds routes and router middleware. On every worker.
-/// 4. [`Self::boot`] runs on every worker after its singletons are built and
+/// 4. [`Self::boot`] runs on every worker after its worker services are built and
 ///    its router is checked, inside a context of its own.
 ///
 /// A provider is shared by every worker, so it must be `Send + Sync`. Derive
@@ -30,7 +30,7 @@ use super::{Registrar, Services, value::LocalFuture};
 ///
 /// # #[derive(kavi::config::Section)] struct MailConfig { #[env("MAIL_HOST")] host: String }
 /// # struct Mailer;
-/// # #[kavi::service::singleton] async fn mailer(_: &MailConfig) -> Result<Mailer, Error> { Ok(Mailer) }
+/// # #[kavi::service::worker] async fn mailer(_: &MailConfig) -> Result<Mailer, Error> { Ok(Mailer) }
 /// struct MailProvider;
 ///
 /// impl Provider for MailProvider {

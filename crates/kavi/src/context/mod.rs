@@ -2,7 +2,7 @@
 //!
 //! Every unit of work runs inside a [`Context`]: each request, each provider's
 //! `boot` hook, the application's `booted` hook, every future passed to
-//! [`crate::Application::scope`], and each singleton's factory. The application installs the context around
+//! [`crate::Application::scope`], and each worker service's factory. The application installs the context around
 //! each poll of that work, so code anywhere below it, such as an extractor, a
 //! model method, or a helper, reaches it through [`current`] without a new
 //! parameter. A streaming response body keeps the request's context installed
@@ -85,7 +85,7 @@ pub struct Context {
     /// The request's `tracing` span, which stays disabled until a layer
     /// wants it.
     span: OnceCell<tracing::Span>,
-    /// The singleton whose factory this context runs, if it is a build context.
+    /// The worker service whose factory this context runs, if it is a build context.
     build: Option<Rc<Frame>>,
 }
 
@@ -166,9 +166,9 @@ impl Context {
         Self::with_build(app, request, None)
     }
 
-    /// Creates the context a singleton's factory runs in.
+    /// Creates the context a worker service's factory runs in.
     ///
-    /// A singleton outlives every request, so its factory never sees one:
+    /// A worker service outlives every request, so its factory never sees one:
     /// it gets a context of its own, whether it is built at startup or on
     /// first use.
     pub(crate) fn building(app: Rc<AppParts>, frame: Rc<Frame>) -> Rc<Self> {

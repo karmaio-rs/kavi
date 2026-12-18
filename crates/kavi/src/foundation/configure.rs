@@ -461,8 +461,8 @@ impl Configuration {
     ///
     /// # Errors
     /// Returns every config problem together, every service problem together,
-    /// or the first shared service that fails to build. Shared services built
-    /// before a failure are shut down first.
+    /// or the first shared service that fails to build. Shared services built before a
+    /// failure are shut down first.
     pub async fn prepare(mut self) -> Result<Blueprint, Error> {
         let config = match self.config.take() {
             Some(config) => config,
@@ -616,7 +616,7 @@ fn register_framework(services: &mut Registrar<'_>) {
 #[cfg(feature = "views")]
 fn register_views(services: &mut Registrar<'_>, views: crate::view::Views) {
     services.instance(views);
-    services.singleton_with::<crate::view::Environments>(async |resolver| {
+    services.worker_with::<crate::view::Environments>(async |resolver| {
         let views = resolver.owned::<crate::view::Views>().await?;
         Ok(crate::view::Environments::new(views))
     });

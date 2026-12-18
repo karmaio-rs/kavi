@@ -10,7 +10,7 @@ use crate::{attributes, generics, handler};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lifetime {
     Shared,
-    Singleton,
+    Worker,
     Scoped,
 }
 
@@ -18,7 +18,7 @@ impl Lifetime {
     fn attribute(self) -> &'static str {
         match self {
             Self::Shared => "shared",
-            Self::Singleton => "singleton",
+            Self::Worker => "worker",
             Self::Scoped => "scoped",
         }
     }
@@ -45,8 +45,8 @@ fn options(args: TokenStream, lifetime: Lifetime) -> syn::Result<Options> {
         } else if meta.path.is_ident("as") {
             contracts.push(meta.value()?.parse::<Type>()?);
         } else if meta.path.is_ident("lazy") {
-            if lifetime != Lifetime::Singleton {
-                return Err(meta.error("only singletons can be lazy; shared services are built before the workers start, and scoped services are always built on first use"));
+            if lifetime != Lifetime::Worker {
+                return Err(meta.error("only worker services can be lazy; shared services are built before the workers start, and scoped services are always built on first use"));
             }
             if lazy {
                 return Err(meta.error("lazy may only be specified once"));
@@ -62,7 +62,7 @@ fn options(args: TokenStream, lifetime: Lifetime) -> syn::Result<Options> {
             shutdown = true;
         } else {
             return Err(meta.error(match lifetime {
-                Lifetime::Singleton => "expected `as = dyn Trait`, `lazy`, `shutdown`, or `crate = \"framework_alias\"`",
+                Lifetime::Worker => "expected `as = dyn Trait`, `lazy`, `shutdown`, or `crate = \"framework_alias\"`",
                 Lifetime::Shared => "expected `as = dyn Trait`, `shutdown`, or `crate = \"framework_alias\"`",
                 Lifetime::Scoped => "expected `as = dyn Trait` or `crate = \"framework_alias\"`",
             }));
@@ -199,7 +199,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
             if lifetime != Lifetime::Scoped {
                 return Err(syn::Error::new_spanned(
                     argument,
-                    "only scoped services can take the request; a singleton or shared service outlives it",
+                    "only scoped services can take the request; a worker or shared service outlives it",
                 ));
             }
             if takes_request {
@@ -330,7 +330,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                 quote!(#path::service::Descriptor::shared(#label, #keys, Self::REQUIREMENTS, Self::#build_name));
             (build, descriptor)
         }
-        Lifetime::Singleton | Lifetime::Scoped => {
+        Lifetime::Worker | Lifetime::Scoped => {
             factory_generics
                 .make_where_clause()
                 .predicates
@@ -360,8 +360,8 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
                     })
                 }
             };
-            let descriptor = if lifetime == Lifetime::Singleton {
-                quote!(#path::service::Descriptor::singleton(#label, #keys, Self::REQUIREMENTS, #lazy, Self::#build_name))
+            let descriptor = if lifetime == Lifetime::Worker {
+                quote!(#path::service::Descriptor::worker(#label, #keys, Self::REQUIREMENTS, #lazy, Self::#build_name))
             } else {
                 quote!(#path::service::Descriptor::scoped(#label, #keys, Self::REQUIREMENTS, #takes_request, Self::#build_name))
             };

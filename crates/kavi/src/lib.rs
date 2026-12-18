@@ -120,7 +120,7 @@ pub fn config<T: Send + Sync + 'static>() -> std::result::Result<service::Servic
 /// `&T` as a parameter is checked when the application is built, but this
 /// lookup is only checked when it runs. Use it where a parameter can't reach,
 /// such as inside an extractor or a model method. Scoped services resolve to
-/// the current unit of work's instance. Inside a singleton's factory, the
+/// the current unit of work's instance. Inside a worker service's factory, the
 /// lookup is checked as the factory's own, so a scoped service or a cycle is
 /// an error.
 ///

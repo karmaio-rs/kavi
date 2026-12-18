@@ -13,7 +13,7 @@ use super::{
 #[doc(hidden)]
 pub type LocalBuildFn = for<'a> fn(Injector<'a, 'a>) -> LocalFuture<'a, Result<Built, Error>>;
 
-/// Builds a shared binding through a generated factory function.
+/// Builds a shared service through a generated factory function.
 #[doc(hidden)]
 pub type SharedBuildFn = for<'a> fn(Injector<'a, 'a>) -> LocalFuture<'a, Result<Arc<dyn SharedValue>, Error>>;
 
@@ -75,8 +75,8 @@ impl SharedBuilder for SharedBuildFn {
 }
 
 impl Descriptor {
-    /// Describes a generated per-core factory.
-    pub fn singleton(
+    /// Describes a generated per-worker factory.
+    pub fn worker(
         name: &'static str,
         keys: Keys,
         dependencies: &'static [Requirement],
@@ -85,7 +85,7 @@ impl Descriptor {
     ) -> Self {
         Self {
             name,
-            lifetime: Lifetime::Singleton,
+            lifetime: Lifetime::Worker,
             lazy,
             keys,
             dependencies: Some(dependencies),
@@ -168,7 +168,7 @@ impl Descriptor {
         }
     }
 
-    /// Describes a closure-built binding shared by every worker.
+    /// Describes a closure-built service shared by every worker.
     pub(crate) fn shared_closure<T: Send + Sync + 'static, F>(name: &'static str, build: F) -> Self
     where
         F: for<'r> AsyncFn(&'r Resolver<'r>) -> Result<T, Error> + Send + Sync + 'static,
@@ -199,7 +199,7 @@ impl Descriptor {
         let shared = Arc::clone(&make);
         Self {
             name: std::any::type_name::<T>(),
-            lifetime: Lifetime::Singleton,
+            lifetime: Lifetime::Worker,
             lazy: false,
             keys: Keys::local::<T>(),
             dependencies: Some(&[]),
@@ -226,7 +226,7 @@ impl Descriptor {
         let shared = Arc::clone(&make);
         Self {
             name: std::any::type_name::<K>(),
-            lifetime: Lifetime::Singleton,
+            lifetime: Lifetime::Worker,
             lazy: false,
             keys: Keys::contract::<K>(),
             dependencies: Some(&[]),
@@ -281,7 +281,7 @@ impl<K: ?Sized + Send + Sync + 'static> SharedValue for SharedContract<K> {
     }
 }
 
-/// A closure registered with `singleton_with` or `scoped_with`.
+/// A closure registered with `worker_with` or `scoped_with`.
 struct Closure<F, T> {
     build: F,
     output: PhantomData<fn() -> T>,

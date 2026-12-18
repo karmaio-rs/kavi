@@ -164,7 +164,7 @@ impl Exposed {
 #[doc(hidden)]
 pub type LocalContracts<T> = fn(&Rc<T>, Exposed) -> Exposed;
 
-/// Adds a shared binding's trait contracts to its exposures.
+/// Adds a shared service's trait contracts to its exposures.
 #[doc(hidden)]
 pub type SharedContracts<T> = fn(&Arc<T>, Exposed) -> Exposed;
 
@@ -181,7 +181,7 @@ pub fn shutdown<T: super::Shutdown>(value: &T) -> LocalFuture<'_, ()> {
 /// A shutdown that owns its service, run when the worker shuts down.
 pub(crate) type LocalShutdown = Box<dyn FnOnce() -> LocalFuture<'static, ()>>;
 
-/// A worker-owned service, built once per core or once per unit of work.
+/// A worker-owned service, built once per worker or once per unit of work.
 #[doc(hidden)]
 pub struct Built {
     pub(crate) exposed: Exposed,
@@ -259,7 +259,7 @@ impl<T: Send + Sync + 'static> SharedValue for SharedHolder<T> {
 
 /// A resolved service, borrowed from the worker's registry or owned for a unit of work.
 ///
-/// It dereferences to `T`. Singletons, shared services, instances, and config
+/// It dereferences to `T`. Worker services, shared services, instances, and config
 /// sections are borrowed for the life of the registry; scoped services are
 /// held through an `Rc`, because they belong to their context.
 pub enum Resolved<'s, T: ?Sized + 'static> {

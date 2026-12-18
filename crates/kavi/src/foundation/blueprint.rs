@@ -101,16 +101,17 @@ impl Blueprint {
 
     /// Builds this worker's application.
     ///
-    /// In order: the worker's singletons are built eagerly, each provider's and
-    /// the application's routes and middleware are compiled and every service
-    /// they declare is checked, and then each provider's `boot` and the
-    /// application's `booted` hooks run inside a context. Call it once on each
-    /// worker, inside that worker's Karmaio runtime.
+    /// In order: each provider's and the application's routes and middleware
+    /// are compiled and every service they declare is checked, the worker's
+    /// singletons are built eagerly, each factory inside a context of its
+    /// own, and then each provider's `boot` and the application's `booted`
+    /// hooks run inside a context. Call it once on each worker, inside that
+    /// worker's Karmaio runtime.
     ///
     /// # Errors
-    /// Returns the first singleton that fails to build, invalid routes, every
-    /// handler whose services aren't registered, or a failed boot hook. The
-    /// worker's services built before a failure are shut down first.
+    /// Returns invalid routes, every handler whose services aren't
+    /// registered, the first singleton that fails to build, or a failed boot
+    /// hook. The worker's services built before a failure are shut down first.
     pub async fn build(&self) -> Result<Application, Error> {
         let inner = &*self.0;
         let services = Rc::new(Services::worker(
@@ -118,17 +119,14 @@ impl Blueprint {
             Arc::clone(&inner.config),
             &inner.shared,
         ));
+        // Routes only need the binding table, so they are checked before
+        // anything is built, and the singletons' factories can run in
+        // contexts of the assembled application.
+        let application = self.assemble(&services)?;
         if let Err(error) = services.build_singletons().await {
-            services.shutdown().await;
+            application.shutdown().await;
             return Err(error);
         }
-        let application = match self.assemble(&services) {
-            Ok(application) => application,
-            Err(error) => {
-                services.shutdown().await;
-                return Err(error);
-            }
-        };
         if let Err(error) = application.scope(self.boot(&services)).await {
             application.shutdown().await;
             return Err(error);

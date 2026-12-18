@@ -40,6 +40,14 @@
 //! Register factories with [`Registrar::add`], already-built values with
 //! [`Registrar::instance`], and fakes with [`Registrar::swap`].
 //!
+//! A singleton outlives every request, so its factory never runs in one:
+//! whether it is built at startup or, when lazy, on first use, it runs in a
+//! [`crate::context::Context`] of its own without request information.
+//! Ambient lookups it makes, such as [`crate::service()`], are checked as its
+//! own dependencies are. Scoped factories run in their unit of work's
+//! context, and shared factories, built before any worker exists, run
+//! without one.
+//!
 //! Factory options go in the attribute's parentheses:
 //!
 //! - `lazy` builds a singleton on first use instead of at startup. A failure
@@ -73,7 +81,7 @@ pub use table::{Registrar, ServiceError, ServiceProblem};
 pub use value::{Resolved, ServiceRef};
 
 pub(crate) use provider::ErasedProvider;
-pub(crate) use registry::ScopedCell;
+pub(crate) use registry::{Frame, ScopedCell};
 pub(crate) use table::{Pending, Table};
 pub(crate) use value::SharedValue;
 

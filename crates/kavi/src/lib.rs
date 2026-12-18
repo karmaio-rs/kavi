@@ -113,7 +113,13 @@ pub fn config<T: Send + Sync + 'static>() -> std::result::Result<service::Servic
 /// `&T` as a parameter is checked when the application is built, but this
 /// lookup is only checked when it runs. Use it where a parameter can't reach,
 /// such as inside an extractor or a model method. Scoped services resolve to
-/// the current unit of work's instance.
+/// the current unit of work's instance. Inside a singleton's factory, the
+/// lookup is checked as the factory's own, so a scoped service or a cycle is
+/// an error.
+///
+/// A scoped service whose factory takes `&Request` can only be built by a
+/// controller or middleware that declares it, because only they hold the
+/// request. Once built, this returns it for the rest of the unit of work.
 ///
 /// ```rust
 /// # use kavi::Error;
@@ -128,7 +134,7 @@ pub fn config<T: Send + Sync + 'static>() -> std::result::Result<service::Servic
 ///
 /// # Errors
 /// Returns an error outside every unit of work, when nothing registers `T`,
-/// or when building `T` fails.
+/// when building `T` fails, or when the lookup is refused as described above.
 pub async fn service<T: ?Sized + 'static>() -> std::result::Result<service::ServiceRef<T>, Error> {
     let context = context::current()?;
     context.app().services.owned::<T>().await

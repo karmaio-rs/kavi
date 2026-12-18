@@ -84,9 +84,11 @@ impl Application {
     }
 
     pub(crate) fn new(parts: AppParts, middleware: Vec<Box<dyn ErasedMiddleware>>) -> Self {
+        let parts = Rc::new(parts);
+        parts.services.attach(&parts);
         Self {
             chain: (0..middleware.len()).collect(),
-            parts: Rc::new(parts),
+            parts,
             middleware,
         }
     }

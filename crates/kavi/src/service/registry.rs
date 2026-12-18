@@ -4,13 +4,19 @@ use std::{
     any::{TypeId, type_name},
     cell::RefCell,
     fmt,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
 use karmaio::sync::local::OnceCell;
 
-use crate::{Error, config::Config, context, http::Request};
+use crate::{
+    Error,
+    config::Config,
+    context::{self, Context},
+    foundation::AppParts,
+    http::Request,
+};
 
 use super::{
     Lifetime,
@@ -34,6 +40,9 @@ pub struct Services {
     shutdowns: RefCell<Vec<LocalShutdown>>,
     /// Shared values built by this registry, in build order.
     built: RefCell<Vec<(usize, Arc<dyn SharedValue>)>>,
+    /// The worker's application, once assembled, so singleton factories run
+    /// in a context of their own.
+    app: RefCell<Weak<AppParts>>,
 }
 
 enum State {
@@ -73,8 +82,7 @@ impl<'s> Dependencies<'s> {
             keys: self.keys,
             resolution: Resolution {
                 request: Some(request),
-                chain: None,
-                requester: None,
+                frame: None,
             },
         }
     }
@@ -109,7 +117,7 @@ impl<'s, 'r> Injector<'s, 'r> {
                 requested: type_name::<T>(),
             }));
         };
-        self.services.resolve::<T>(key, self.resolution).await
+        self.services.resolve::<T>(key, self.resolution.clone()).await
     }
 
     /// Returns the request, for scoped factories that take it.
@@ -118,7 +126,7 @@ impl<'s, 'r> Injector<'s, 'r> {
     /// Returns an internal error outside requests, such as when a scoped
     /// service that takes the request is resolved in a boot hook.
     pub fn request(&self) -> Result<&'r Request, Error> {
-        self.resolution.request.ok_or_else(|| Error::internal(NoRequest))
+        self.resolution.request.ok_or_else(|| Error::internal(OutsideRequest))
     }
 
     pub(crate) fn into_resolver(self) -> Resolver<'r>
@@ -150,7 +158,7 @@ impl<'a> Resolver<'a> {
     /// than the binding asking for it, or when building `T` fails.
     pub async fn get<T: ?Sized + 'static>(&self) -> Result<Resolved<'a, T>, Error> {
         let key = self.services.key_of::<T>()?;
-        self.services.resolve::<T>(key, self.resolution).await
+        self.services.resolve::<T>(key, self.resolution.clone()).await
     }
 
     /// Resolves the service registered for `T` as an owned handle, which may
@@ -160,7 +168,7 @@ impl<'a> Resolver<'a> {
     /// Returns the errors [`Self::get`] does.
     pub async fn owned<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
         let key = self.services.key_of::<T>()?;
-        self.services.owned_with::<T>(key, self.resolution).await
+        self.services.owned_with::<T>(key, self.resolution.clone()).await
     }
 
     /// Returns the loaded configuration.
@@ -171,31 +179,38 @@ impl<'a> Resolver<'a> {
 }
 
 /// Who is asking for a service, and on whose behalf.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Resolution<'r> {
     request: Option<&'r Request>,
-    chain: Option<&'r Chain<'r>>,
-    /// The binding whose factory is resolving, for runtime lifetime checks.
-    requester: Option<usize>,
+    /// The bindings being built, innermost first. The innermost one is the
+    /// requester, whose lifetime limits what it may resolve.
+    frame: Option<Rc<Frame>>,
 }
 
 impl Resolution<'_> {
     const ROOT: Resolution<'static> = Resolution {
         request: None,
-        chain: None,
-        requester: None,
+        frame: None,
     };
+
+    fn requester(&self) -> Option<usize> {
+        self.frame.as_ref().map(|frame| frame.binding)
+    }
 }
 
-/// The bindings currently being built, innermost first.
-struct Chain<'a> {
+/// A binding being built, and the build that asked for it.
+///
+/// A singleton's build context holds its frame, so an ambient lookup made by
+/// the factory is checked as the factory's own: a cycle is reported instead
+/// of waiting forever, and a shorter-lived service is refused.
+pub(crate) struct Frame {
     binding: usize,
-    parent: Option<&'a Chain<'a>>,
+    parent: Option<Rc<Frame>>,
 }
 
-impl Chain<'_> {
-    fn contains(&self, binding: usize) -> bool {
-        std::iter::successors(Some(self), |chain| chain.parent).any(|chain| chain.binding == binding)
+impl Frame {
+    fn chain(self: &Rc<Self>) -> impl Iterator<Item = &Frame> {
+        std::iter::successors(Some(&**self), |frame| frame.parent.as_deref())
     }
 }
 
@@ -219,7 +234,28 @@ impl Services {
             states,
             shutdowns: RefCell::default(),
             built: RefCell::default(),
+            app: RefCell::default(),
         }
+    }
+
+    /// Records the worker's application, so singleton factories built from
+    /// now on run inside a context of their own.
+    pub(crate) fn attach(&self, app: &Rc<AppParts>) {
+        *self.app.borrow_mut() = Rc::downgrade(app);
+    }
+
+    /// Describes a lookup made through the current context: inside a
+    /// singleton's factory, it is checked as that factory's own.
+    fn ambient(&self) -> Resolution<'static> {
+        let frame = context::installed()
+            .filter(|context| self.owns(context))
+            .and_then(|context| context.build_frame());
+        Resolution { request: None, frame }
+    }
+
+    /// Returns whether `context` belongs to this registry's application.
+    fn owns(&self, context: &Context) -> bool {
+        std::ptr::eq(&*context.app().services, self)
     }
 
     /// Creates the process registry, in which shared services are built.
@@ -304,21 +340,26 @@ impl Services {
     ///
     /// Use it in boot hooks. Handlers and factories declare their services as
     /// parameters instead, so they are checked when the application is built.
+    /// Inside a singleton's factory, the lookup is checked as the factory's
+    /// own: a shorter-lived service or a cycle is an error.
     ///
     /// # Errors
-    /// Returns an error when nothing registers `T`, or when building it fails.
+    /// Returns an error when nothing registers `T`, when building it fails,
+    /// or when the lookup is refused as described above.
     pub async fn get<T: ?Sized + 'static>(&self) -> Result<Resolved<'_, T>, Error> {
         let key = self.key_of::<T>()?;
-        self.resolve::<T>(key, Resolution::ROOT).await
+        self.resolve::<T>(key, self.ambient()).await
     }
 
     /// Resolves the service registered for `T` as an owned handle.
     ///
+    /// Lookups are checked as [`Self::get`]'s are.
+    ///
     /// # Errors
-    /// Returns an error when nothing registers `T`, or when building it fails.
+    /// Returns the errors [`Self::get`] does.
     pub async fn owned<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
         let key = self.key_of::<T>()?;
-        self.owned_with::<T>(key, Resolution::ROOT).await
+        self.owned_with::<T>(key, self.ambient()).await
     }
 
     async fn owned_with<T: ?Sized + 'static>(
@@ -409,7 +450,7 @@ impl Services {
 
     async fn exposure(&self, binding: usize, resolution: Resolution<'_>) -> Result<Exposure<'_>, Error> {
         let target = &self.table.bindings[binding];
-        if let Some(requester) = resolution.requester {
+        if let Some(requester) = resolution.requester() {
             let requester = &self.table.bindings[requester];
             if !requester.lifetime.may_depend_on(target.lifetime) {
                 return Err(Error::internal(Captive {
@@ -426,16 +467,26 @@ impl Services {
                 if let Some(exposed) = cell.get() {
                     return Ok(Exposure::Borrowed(exposed));
                 }
-                self.check_cycle(binding, resolution)?;
+                self.check_cycle(binding, &resolution)?;
                 let exposed = cell.get_or_try_init(|| self.build(binding, resolution)).await?;
                 Ok(Exposure::Borrowed(exposed))
             }
             State::Scoped => {
                 let context =
                     context::installed().ok_or_else(|| Error::internal(NoUnitOfWork { service: target.name }))?;
+                if !self.owns(&context) {
+                    return Err(Error::internal(ForeignContext { service: target.name }));
+                }
                 let cell = context.scoped(binding);
                 if cell.get().is_none() {
-                    self.check_cycle(binding, resolution)?;
+                    self.check_cycle(binding, &resolution)?;
+                    if target.request && resolution.request.is_none() {
+                        return Err(if context.is_request() {
+                            Error::internal(RequestNotInjected { service: target.name })
+                        } else {
+                            Error::internal(NoRequest { service: target.name })
+                        });
+                    }
                     cell.get_or_try_init(|| self.build(binding, resolution)).await?;
                 }
                 Ok(Exposure::Scoped(cell))
@@ -444,40 +495,53 @@ impl Services {
         }
     }
 
-    fn check_cycle(&self, binding: usize, resolution: Resolution<'_>) -> Result<(), Error> {
-        match resolution.chain {
-            Some(chain) if chain.contains(binding) => {
-                let mut path: Vec<_> = std::iter::successors(Some(chain), |chain| chain.parent)
-                    .map(|chain| self.table.bindings[chain.binding].name)
-                    .collect();
-                path.reverse();
-                path.push(self.table.bindings[binding].name);
-                Err(Error::internal(Cycle { path }))
-            }
-            _ => Ok(()),
+    fn check_cycle(&self, binding: usize, resolution: &Resolution<'_>) -> Result<(), Error> {
+        let Some(frame) = &resolution.frame else {
+            return Ok(());
+        };
+        if !frame.chain().any(|frame| frame.binding == binding) {
+            return Ok(());
         }
+        let mut path: Vec<_> = frame
+            .chain()
+            .map(|frame| self.table.bindings[frame.binding].name)
+            .collect();
+        path.reverse();
+        path.push(self.table.bindings[binding].name);
+        Err(Error::internal(Cycle { path }))
     }
 
     async fn build(&self, binding: usize, resolution: Resolution<'_>) -> Result<Exposed, Error> {
         let target = &self.table.bindings[binding];
-        let chain = Chain {
+        let frame = Rc::new(Frame {
             binding,
-            parent: resolution.chain,
-        };
+            parent: resolution.frame,
+        });
         let injector = Injector {
             services: self,
             keys: &target.dependencies,
             resolution: Resolution {
                 // Only scoped factories see the request; a singleton outlives it.
                 request: resolution.request.filter(|_| target.lifetime == Lifetime::Scoped),
-                chain: Some(&chain),
-                requester: Some(binding),
+                frame: Some(Rc::clone(&frame)),
             },
         };
         let failed = |error: Error| error.context(format_args!("building the service `{}`", target.name));
         match &target.build {
             Build::Local(builder) => {
-                let built = builder.build(injector).await.map_err(failed)?;
+                let built = builder.build(injector);
+                // A singleton outlives whatever unit of work first needed it,
+                // so its factory runs in a context of its own, never in a
+                // request's. Scoped factories belong to their unit of work.
+                let app = self.app.borrow().upgrade();
+                let built = match app {
+                    Some(app) if target.lifetime == Lifetime::Singleton => {
+                        let context = Context::building(app, frame);
+                        context::within(&context, built).await
+                    }
+                    _ => built.await,
+                }
+                .map_err(failed)?;
                 if let Some(shutdown) = built.shutdown {
                     self.shutdowns.borrow_mut().push(shutdown);
                 }
@@ -535,8 +599,31 @@ struct NotBuilt {
 
 /// A request-taking scoped factory resolved outside a request.
 #[derive(Debug, thiserror::Error)]
-#[error("this scoped service takes the request, but it was resolved outside a request")]
-struct NoRequest;
+#[error("the scoped service `{service}` takes the request, but it was resolved outside a request")]
+struct NoRequest {
+    service: &'static str,
+}
+
+/// A request asked of an injector that has none.
+#[derive(Debug, thiserror::Error)]
+#[error("the request was asked for outside a request")]
+struct OutsideRequest;
+
+/// A request-taking scoped factory first resolved through an ambient lookup.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the scoped service `{service}` takes the request, so only a controller or middleware that declares it as a parameter, or a service they inject, can build it; it was first resolved through an ambient lookup such as `kavi::service()`. Declare it as a parameter of the route's controller or middleware"
+)]
+struct RequestNotInjected {
+    service: &'static str,
+}
+
+/// A scoped service resolved inside another application's context.
+#[derive(Debug, thiserror::Error)]
+#[error("the scoped service `{service}` was resolved inside a context that belongs to another application")]
+struct ForeignContext {
+    service: &'static str,
+}
 
 /// A scoped service resolved outside every unit of work.
 #[derive(Debug, thiserror::Error)]

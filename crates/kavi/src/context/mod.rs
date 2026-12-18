@@ -1,8 +1,8 @@
 //! The ambient context of the unit of work running on this worker.
 //!
 //! Every unit of work runs inside a [`Context`]: each request, each provider's
-//! `boot` hook, the application's `booted` hook, and every future passed to
-//! [`crate::Application::scope`]. The application installs the context around
+//! `boot` hook, the application's `booted` hook, every future passed to
+//! [`crate::Application::scope`], and each singleton's factory. The application installs the context around
 //! each poll of that work, so code anywhere below it, such as an extractor, a
 //! model method, or a helper, reaches it through [`current`] without a new
 //! parameter. A streaming response body keeps the request's context installed
@@ -53,7 +53,7 @@ use crate::{
     foundation::AppParts,
     http::{Method, RequestContext, Uri},
     routing::{CurrentRoute, Matched},
-    service::ScopedCell,
+    service::{Frame, ScopedCell},
 };
 
 use memo::{Memo, MemoCell, MemoKey};
@@ -83,6 +83,8 @@ pub struct Context {
     /// The request's `tracing` span, which stays disabled until a layer
     /// wants it.
     span: OnceCell<tracing::Span>,
+    /// The singleton whose factory this context runs, if it is a build context.
+    build: Option<Rc<Frame>>,
 }
 
 /// A description of the request a context belongs to.
@@ -159,6 +161,19 @@ pub fn current() -> Result<Rc<Context>, Error> {
 impl Context {
     /// Creates the context of one unit of work.
     pub(crate) fn new(app: Rc<AppParts>, request: Option<RequestInfo>) -> Rc<Self> {
+        Self::with_build(app, request, None)
+    }
+
+    /// Creates the context a singleton's factory runs in.
+    ///
+    /// A singleton outlives every request, so its factory never sees one:
+    /// it gets a context of its own, whether it is built at startup or on
+    /// first use.
+    pub(crate) fn building(app: Rc<AppParts>, frame: Rc<Frame>) -> Rc<Self> {
+        Self::with_build(app, None, Some(frame))
+    }
+
+    fn with_build(app: Rc<AppParts>, request: Option<RequestInfo>, build: Option<Rc<Frame>>) -> Rc<Self> {
         Rc::new(Self {
             app,
             request,
@@ -170,7 +185,13 @@ impl Context {
             connection: RefCell::default(),
             request_id: RefCell::default(),
             span: OnceCell::new(),
+            build,
         })
+    }
+
+    /// Returns the build this context runs, for checking the factory's ambient lookups.
+    pub(crate) fn build_frame(&self) -> Option<Rc<Frame>> {
+        self.build.clone()
     }
 
     /// Stores the connection controls that came with this context's request.

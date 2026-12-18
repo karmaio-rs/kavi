@@ -36,7 +36,7 @@ pub(super) struct RouteDeclaration {
 /// A route's or group's head metadata. Without the `views` feature there is
 /// none, so declarations name the field the same way either way.
 #[cfg(feature = "views")]
-pub(super) type RouteHead = Option<crate::head::Head>;
+pub(super) type RouteHead = Option<crate::view::head::Head>;
 #[cfg(not(feature = "views"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct RouteHead(());
@@ -201,7 +201,7 @@ impl Route<'_> {
     ///
     /// Available with the `views` feature.
     #[cfg(feature = "views")]
-    pub fn with_head(&mut self, head: crate::head::Head) -> &mut Self {
+    pub fn with_head(&mut self, head: crate::view::head::Head) -> &mut Self {
         self.declaration.head = layer_head(&self.declaration.head.take(), Some(head));
         self
     }
@@ -373,7 +373,7 @@ impl RouteInfo {
     /// Returns the route's head metadata, with its groups' beneath it.
     #[cfg(feature = "views")]
     #[inline]
-    pub(crate) fn head(&self) -> Option<&crate::head::Head> {
+    pub(crate) fn head(&self) -> Option<&crate::view::head::Head> {
         self.head.as_ref()
     }
 

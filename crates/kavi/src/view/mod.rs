@@ -64,7 +64,7 @@
 //!
 //! - `url(path)`: an absolute URL for a path on the current request's origin.
 //! - `action(name, ..)`: a link to the route whose controller's path ends with
-//!   `name`, such as `posts::show`, as [`crate::url::action`] makes. Positional
+//!   `name`, such as `posts::show`, as [`crate::routing::url::action`] makes. Positional
 //!   values fill the route's parameters, a map such as a model fills one with
 //!   its `id` or the field the placeholder names, and named values fill
 //!   parameters by name or become the query string.
@@ -73,7 +73,7 @@
 //! - `session(key)`, `old(field, default)`, and `error(field, form=..)`, with
 //!   the `errors` and `form_errors` maps of a failed submission's messages.
 //! - `head()`, the page's head metadata as tags, as
-//!   [`head::render`](crate::head::render) renders them.
+//!   [`head::render`] renders them.
 //! - `csp_nonce()`, the nonce from [`use_csp_nonce`].
 //! - `attributes(attrs)`, the HTML attributes a macro component accepts, with
 //!   `merge(..)`, `only(..)`, `except(..)`, `has(name)`, and `get(name)`.
@@ -90,6 +90,7 @@ mod dates;
 mod environment;
 mod error;
 mod finder;
+pub mod head;
 mod helpers;
 
 use std::{cell::RefCell, collections::BTreeMap, panic::Location, rc::Rc, sync::Arc};
@@ -108,13 +109,13 @@ pub use error::TemplateError;
 pub use finder::{ViewError, ViewSource};
 
 pub use crate::http::Html;
+use head::Head;
 
 #[doc(inline)]
 pub use crate::__view_data as data;
 use crate::{
     Error,
     context::{self, Context},
-    head::Head,
     http::{IntoResponse, Response, StatusCode, response::html_response, sse::Event},
 };
 
@@ -230,7 +231,7 @@ impl View {
     /// and structured data, which `{{ head() }}` renders in the layout.
     ///
     /// ```rust
-    /// use kavi::head::Head;
+    /// use kavi::view::head::Head;
     /// use kavi::view::{View, view};
     ///
     /// fn about() -> View {
@@ -239,7 +240,7 @@ impl View {
     /// ```
     ///
     /// It takes precedence over the defaults, the route's head, and
-    /// [`head::merge`](crate::head::merge), and calls stack, later winning. A
+    /// [`head::merge`], and calls stack, later winning. A
     /// model can describe its page with `impl From<&Product> for Head`.
     pub fn with_head(mut self, head: impl Into<Head>) -> Self {
         let head = head.into();
@@ -309,7 +310,7 @@ impl View {
     fn render_as(&self, format: Format) -> Result<String, Error> {
         let started = std::time::Instant::now();
         let context = context::current()?;
-        let rendered = crate::head::rendering(&context, self.head.clone(), || render(&context, self, format))
+        let rendered = crate::view::head::rendering(&context, self.head.clone(), || render(&context, self, format))
             .map_err(|error| error.context(self.at()));
         if rendered.is_ok() {
             tracing::debug!(

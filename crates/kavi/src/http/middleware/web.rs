@@ -1,6 +1,6 @@
 use crate::{
     dispatch::MiddlewareGroup,
-    session::{RequestForgeryOptions, prevent_request_forgery, start_session},
+    http::session::{RequestForgeryOptions, prevent_request_forgery, start_session},
 };
 
 use crate::http::cookie::{CookieOptions, encrypt_cookies};
@@ -43,8 +43,8 @@ impl WebOptions {
 ///     http::{
 ///         cookie::CookieOptions,
 ///         middleware::{WebOptions, web},
+///         session::RequestForgeryOptions,
 ///     },
-///     session::RequestForgeryOptions,
 /// };
 ///
 /// let configuration = Application::configure().with_routing(|routing, _config| {

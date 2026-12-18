@@ -110,7 +110,7 @@ pub fn shared(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// The function becomes a unit struct named after it, so its name is both the
 /// value you register and the type that identifies the route, as in
-/// `kavi::url::route(posts::show, ..)`, including inside the function itself.
+/// `kavi::routing::url::route(posts::show, ..)`, including inside the function itself.
 /// The function is nested, unchanged apart from its name, inside the
 /// generated `Controller::handle`.
 ///
@@ -324,7 +324,7 @@ pub fn derive_view(input: TokenStream) -> TokenStream {
 }
 
 /// Compiles the files under a directory, relative to the crate's manifest,
-/// into the binary, as a `kavi::embed::Embedded`.
+/// into the binary, as a `kavi::support::embed::Embedded`.
 ///
 /// A package embeds the views it ships, so a deployed application has them
 /// without the package's sources: `views.namespace("billing",

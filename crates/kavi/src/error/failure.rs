@@ -607,7 +607,7 @@ pub(crate) fn framework_status(error: &(dyn StdError + 'static)) -> Option<Statu
         return Some(StatusCode::BAD_REQUEST);
     }
     #[cfg(feature = "session")]
-    if error.is::<crate::session::TokenMismatch>() {
+    if error.is::<crate::http::session::TokenMismatch>() {
         return Some(StatusCode::FORBIDDEN);
     }
     if let Some(error) = error.downcast_ref::<CollectError<vakya::error::Error>>() {

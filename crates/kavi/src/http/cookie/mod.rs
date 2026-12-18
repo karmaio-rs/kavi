@@ -264,7 +264,7 @@ impl Defaults {
 
     /// The defaults the session config sets.
     #[cfg(feature = "session")]
-    pub(crate) fn from_session(session: &crate::session::SessionConfig, app: &AppConfig) -> Self {
+    pub(crate) fn from_session(session: &crate::http::session::SessionConfig, app: &AppConfig) -> Self {
         Self {
             path: session.path.clone(),
             domain: session.domain.clone(),
@@ -278,7 +278,7 @@ impl Defaults {
         let app = crate::service::<AppConfig>().await.ok();
         #[cfg(feature = "session")]
         if let Some(app) = &app
-            && let Ok(session) = crate::service::<crate::session::SessionConfig>().await
+            && let Ok(session) = crate::service::<crate::http::session::SessionConfig>().await
         {
             return Self::from_session(&session, app);
         }

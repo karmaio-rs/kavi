@@ -399,15 +399,15 @@ pub trait RequestExt {
     /// it once the response is ready. Available with the `session` feature.
     ///
     /// # Errors
-    /// Returns a `500` with a [`NoSession`](crate::session::NoSession) source
+    /// Returns a `500` with a [`NoSession`](crate::http::session::NoSession) source
     /// when `start_session` didn't run for this request, or already saved its
     /// session, as for middleware registered outside `start_session`.
     #[cfg(feature = "session")]
-    fn session(&self) -> Result<crate::session::Session, Error>;
+    fn session(&self) -> Result<crate::http::session::Session, Error>;
 
     /// Returns the input a previous form submission flashed to the session,
     /// at a dot-notation path such as `email` or `address.city`, as
-    /// [`Session::old`](crate::session::Session::old) does.
+    /// [`Session::old`](crate::http::session::Session::old) does.
     ///
     /// Returns `None` without a session, when the field wasn't flashed, or
     /// when its value isn't a `T`. Available with the `session` feature.
@@ -694,13 +694,13 @@ impl RequestExt for Request {
 
     #[cfg(feature = "session")]
     #[inline]
-    fn session(&self) -> Result<crate::session::Session, Error> {
-        crate::session::of_request()
+    fn session(&self) -> Result<crate::http::session::Session, Error> {
+        crate::http::session::of_request()
     }
 
     #[cfg(feature = "session")]
     fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
-        crate::session::Session::current()?.old(path)
+        crate::http::session::Session::current()?.old(path)
     }
 
     #[inline]

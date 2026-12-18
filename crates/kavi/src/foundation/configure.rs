@@ -90,7 +90,7 @@ type LoggingHook = Box<dyn FnOnce(&mut LogLayers, &Config) + Send>;
 type ViewsHook = Box<dyn FnOnce(&mut crate::view::ViewConfig, &Config) + Send>;
 /// Configures head metadata, once per process.
 #[cfg(feature = "views")]
-type HeadHook = Box<dyn FnOnce(&mut crate::head::HeadConfig, &Config) + Send>;
+type HeadHook = Box<dyn FnOnce(&mut crate::view::head::HeadConfig, &Config) + Send>;
 
 /// Configures the failure policy, once per process.
 type ErrorsHook = Box<dyn FnOnce(&mut ErrorConfig, &Config) + Send>;
@@ -216,7 +216,7 @@ impl Configuration {
     /// [`head`](crate::service::Provider::head). Several hooks run in order.
     ///
     /// ```rust
-    /// use kavi::head::{Head, OgType, Robots, TwitterCard};
+    /// use kavi::view::head::{Head, OgType, Robots, TwitterCard};
     /// use kavi::http::StatusCode;
     ///
     /// let configuration = kavi::Application::configure().with_head(|head, _config| {
@@ -235,7 +235,10 @@ impl Configuration {
     /// });
     /// ```
     #[cfg(feature = "views")]
-    pub fn with_head(mut self, configure: impl FnOnce(&mut crate::head::HeadConfig, &Config) + Send + 'static) -> Self {
+    pub fn with_head(
+        mut self,
+        configure: impl FnOnce(&mut crate::view::head::HeadConfig, &Config) + Send + 'static,
+    ) -> Self {
         self.heads.push(Box::new(configure));
         self
     }
@@ -512,14 +515,14 @@ impl Configuration {
     }
 
     #[cfg(feature = "views")]
-    fn heads(&mut self, config: &Config) -> Result<crate::head::Heads, Error> {
+    fn heads(&mut self, config: &Config) -> Result<crate::view::head::Heads, Error> {
         let app = config.get::<AppConfig>().ok_or_else(|| {
             Error::message(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the `app` config section isn't loaded",
             )
         })?;
-        let mut head = crate::head::HeadConfig::new();
+        let mut head = crate::view::head::HeadConfig::new();
         for provider in &self.providers {
             provider.head(&mut head, config);
         }
@@ -541,7 +544,7 @@ impl Configuration {
         sections.add::<crate::logging::Logging>();
         sections.add::<crate::http::input::InputConfig>();
         #[cfg(feature = "session")]
-        sections.add::<crate::session::SessionConfig>();
+        sections.add::<crate::http::session::SessionConfig>();
         for provider in &self.providers {
             provider.config(&mut sections);
         }
@@ -580,7 +583,7 @@ fn register_framework(services: &mut Registrar<'_>) {
         services.instance(encrypter);
     }
     #[cfg(feature = "session")]
-    crate::session::drivers::register(services);
+    crate::http::session::drivers::register(services);
     let _ = services;
 }
 

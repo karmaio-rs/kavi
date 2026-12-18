@@ -22,7 +22,7 @@
 //! Every request, boot hook, and [`Application::scope`] runs inside a
 //! [`context::Context`]. Code anywhere below it reaches the context and the
 //! ambient helpers without new parameters: [`context::current`],
-//! [`config()`], [`service()`], [`url::route`], and [`report`]. Each returns a
+//! [`config()`], [`service()`], [`routing::url::route`], and [`report`]. Each returns a
 //! `Result` outside a unit of work instead of panicking.
 //!
 //! A controller returns a response-convertible value, including `Result<T, E>`
@@ -60,21 +60,15 @@ pub mod context;
 #[cfg(feature = "crypt")]
 pub mod crypt;
 pub mod dispatch;
-pub mod embed;
 pub mod error;
 pub mod foundation;
-#[cfg(feature = "views")]
-pub mod head;
 pub mod http;
 pub mod logging;
 pub mod prelude;
 pub mod routing;
 pub mod service;
-#[cfg(feature = "session")]
-pub mod session;
 pub mod support;
 pub mod task;
-pub mod url;
 pub mod validation;
 #[cfg(feature = "views")]
 pub mod view;

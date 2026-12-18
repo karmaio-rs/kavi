@@ -79,9 +79,9 @@ impl Redirect {
     }
 
     /// Redirects to the route `controller` handles, filling its parameters
-    /// as [`crate::url::route`] does.
+    /// as [`crate::routing::url::route`] does.
     pub fn route<C: Controller>(controller: C, args: impl RouteArgs<C::Params>) -> Self {
-        match crate::url::route(controller, args) {
+        match crate::routing::url::route(controller, args) {
             Ok(uri) => Self::to(uri.to_string()),
             Err(error) => {
                 let mut redirect = Self::to("/");
@@ -207,10 +207,14 @@ impl IntoResponse for Redirect {
         #[cfg(feature = "session")]
         let response = response.map(|mut response| {
             if !flash.is_empty() {
-                response.extensions_mut().insert(crate::session::flash::Flash(flash));
+                response
+                    .extensions_mut()
+                    .insert(crate::http::session::flash::Flash(flash));
             }
             if with_input {
-                response.extensions_mut().insert(crate::session::flash::FlashInput);
+                response
+                    .extensions_mut()
+                    .insert(crate::http::session::flash::FlashInput);
             }
             response
         });
@@ -265,7 +269,7 @@ fn is_local_path(path: &str) -> bool {
 /// The path and query of the session's previous URL, which the session recorded on this origin.
 #[cfg(feature = "session")]
 fn session_previous_page() -> Option<String> {
-    let previous: Uri = crate::session::Session::current()?.previous_url()?.parse().ok()?;
+    let previous: Uri = crate::http::session::Session::current()?.previous_url()?.parse().ok()?;
     let path = previous.path_and_query()?.as_str();
     is_local_path(path).then(|| path.to_owned())
 }

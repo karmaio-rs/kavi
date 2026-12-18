@@ -56,11 +56,11 @@
 //!
 //! # Links
 //!
-//! A route is linked to by its controller, with [`crate::url::route`] or
+//! A route is linked to by its controller, with [`crate::routing::url::route`] or
 //! [`RoutingTable::path_to`]. A controller with `#[controller(params = T)]`
 //! takes a `T`, checked at compile time; others take untyped forms through
 //! [`RouteArgs`]. Templates link by the end of the controller's path, such as
-//! `posts::show`, with [`crate::url::action`].
+//! `posts::show`, with [`crate::routing::url::action`].
 
 mod args;
 pub(crate) mod binding;
@@ -79,6 +79,7 @@ pub(crate) mod resource;
 mod route;
 mod router;
 mod table;
+pub mod url;
 
 #[doc(hidden)]
 pub use args::{ArgValues, ParamFields};

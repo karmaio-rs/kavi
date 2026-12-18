@@ -27,7 +27,7 @@ use crate::{Error, service::ServiceRef, service::generated::LocalFuture};
 ///
 /// ```rust
 /// use jiff::SignedDuration;
-/// use kavi::{Error, session::{Identity, SessionStore, Write}};
+/// use kavi::{Error, http::session::{Identity, SessionStore, Write}};
 ///
 /// pub struct MemcachedStore { /* a client */ }
 ///

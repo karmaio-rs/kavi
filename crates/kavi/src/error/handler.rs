@@ -348,7 +348,7 @@ impl ErrorConfig {
     pub(crate) fn respond(&self, error: Error, request: &Request) -> Response {
         let error = self.report(error);
         #[cfg(feature = "views")]
-        return crate::head::with_error_status(error.status_code(), || self.handler.render(error, request));
+        return crate::view::head::with_error_status(error.status_code(), || self.handler.render(error, request));
         #[cfg(not(feature = "views"))]
         self.handler.render(error, request)
     }

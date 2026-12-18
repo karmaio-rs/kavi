@@ -31,7 +31,7 @@ use crate::{
 /// To change them, amend the section in `with_config`:
 ///
 /// ```rust
-/// use kavi::{Application, session::{Lottery, SessionConfig}};
+/// use kavi::{Application, http::session::{Lottery, SessionConfig}};
 ///
 /// let configuration = Application::configure().with_config(|sections| {
 ///     sections.amend::<SessionConfig>(|session, _loader| session.lottery = Lottery::odds(1, 50));

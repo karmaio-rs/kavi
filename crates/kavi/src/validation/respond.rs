@@ -30,14 +30,14 @@ pub(crate) const ERRORS: &str = "_errors";
 /// - the error is [`InvalidInput`] with a `422` status, which reading a form
 ///   or JSON body returns;
 /// - the request has a session, started by
-///   [`start_session`](crate::session::start_session);
+///   [`start_session`](crate::http::session::start_session);
 /// - the request doesn't [expect JSON](crate::http::RequestExt::expects_json).
 ///
 /// It returns `None` otherwise, and the error renders as usual: an API
 /// client gets the `422` JSON body. The errors are flashed under the form
 /// the request was read as, from `#[input(form = "..")]`, so a page with two
 /// forms shows each its own errors through
-/// [`Session::errors`](crate::session::Session::errors).
+/// [`Session::errors`](crate::http::session::Session::errors).
 ///
 /// The default error handler calls it. An application's own handler that
 /// replaces [`render`](crate::error::ErrorHandler::render) calls it to
@@ -61,7 +61,7 @@ pub fn respond(error: &Error, request: &Request) -> Option<Response> {
 fn redirect(errors: &InvalidInput, request: &Request) -> Option<Response> {
     use crate::http::{IntoResponse, Redirect, RequestExt};
 
-    crate::session::Session::current()?;
+    crate::http::session::Session::current()?;
     if request.expects_json() {
         return None;
     }

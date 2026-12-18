@@ -239,7 +239,7 @@ impl<T> WithParts<T> {
         if !flash.is_empty() {
             response
                 .extensions_mut()
-                .get_or_insert_default::<crate::session::flash::Flash>()
+                .get_or_insert_default::<crate::http::session::flash::Flash>()
                 .0
                 .extend(flash);
         }

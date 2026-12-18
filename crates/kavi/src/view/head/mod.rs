@@ -31,7 +31,7 @@
 //! A page sets its head on its view:
 //!
 //! ```rust
-//! use kavi::head::Head;
+//! use kavi::view::head::Head;
 //! use kavi::view::{IntoView, View, view};
 //!
 //! async fn about() -> View {
@@ -74,7 +74,7 @@ use crate::{
 /// share state:
 ///
 /// ```rust
-/// use kavi::head::{Head, Robots};
+/// use kavi::view::head::{Head, Robots};
 ///
 /// let head = Head::new()
 ///     .title("About")
@@ -141,7 +141,7 @@ impl Head {
     /// A template of `%s` renders titles as written:
     ///
     /// ```rust
-    /// use kavi::head::Head;
+    /// use kavi::view::head::Head;
     ///
     /// let defaults = Head::new().title_template("%s | Acme News");
     /// ```
@@ -187,7 +187,7 @@ impl Head {
     /// On `/blog?utm_source=news&page=2`, this links to `https://example.com/blog?page=2`:
     ///
     /// ```rust
-    /// use kavi::head::Head;
+    /// use kavi::view::head::Head;
     ///
     /// let head = Head::new().canonical_with_query(["page"]);
     /// ```
@@ -389,7 +389,7 @@ impl Head {
     /// the same as `og_image(url)`.
     ///
     /// ```rust
-    /// use kavi::head::Head;
+    /// use kavi::view::head::Head;
     ///
     /// let head = Head::new().meta("format-detection", "telephone=no");
     /// ```
@@ -400,7 +400,7 @@ impl Head {
     /// Adds a `<meta>` tag with an attribute or media query of your choosing.
     ///
     /// ```rust
-    /// use kavi::head::{Head, Media, Meta};
+    /// use kavi::view::head::{Head, Media, Meta};
     ///
     /// let head = Head::new().meta_tag(Meta::name("theme-color", "#111827").media(Media::Dark));
     /// ```
@@ -420,7 +420,7 @@ impl Head {
 
     /// Adds JSON-LD structured data, keyed by its content. The schema serializes when you add it,
     /// and any problem with it is reported when the head renders. The
-    /// [`head::schema`](crate::head::schema) module describes the built-in types.
+    /// [`head::schema`](crate::view::head::schema) module describes the built-in types.
     pub fn schema(self, schema: impl Schema) -> Self {
         self.put(Element::Schema(SchemaEntry::new(&schema)))
     }
@@ -482,7 +482,7 @@ struct RenderingHeads(RefCell<Vec<Option<Arc<Head>>>>);
 /// ```rust
 /// use kavi::{Error, dispatch::middleware};
 /// use kavi::dispatch::Next;
-/// use kavi::head::{self, Head};
+/// use kavi::view::head::{self, Head};
 /// use kavi::http::{Request, Response};
 ///
 /// #[middleware]
@@ -581,7 +581,7 @@ pub(crate) fn render_in(context: &Context) -> Result<String, Error> {
         if heads.debug {
             return Err(Error::internal(HeadError::from(problem)));
         }
-        tracing::warn!(target: "kavi::head", %problem, "a JSON-LD schema was left out of the head");
+        tracing::warn!(target: "kavi::view::head", %problem, "a JSON-LD schema was left out of the head");
     }
     Ok(html)
 }

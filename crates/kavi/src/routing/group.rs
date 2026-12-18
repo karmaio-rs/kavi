@@ -62,7 +62,7 @@ impl<'a> RouteGroup<'a> {
     /// A route's own head, and an inner group's, take precedence. Available
     /// with the `views` feature.
     #[cfg(feature = "views")]
-    pub fn with_head(mut self, head: crate::head::Head) -> Self {
+    pub fn with_head(mut self, head: crate::view::head::Head) -> Self {
         self.settings.head = super::route::layer_head(&self.settings.head.take(), Some(head));
         self
     }

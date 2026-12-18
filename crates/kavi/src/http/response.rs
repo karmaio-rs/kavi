@@ -194,7 +194,7 @@ pub(crate) async fn complete(
 ) -> Result<Response, Error> {
     let mut response = outcome?;
     #[cfg(feature = "session")]
-    crate::session::flash::complete(&mut response)?;
+    crate::http::session::flash::complete(&mut response)?;
     let Some(pending) = response.extensions_mut().remove::<Pending>() else {
         return Ok(response);
     };

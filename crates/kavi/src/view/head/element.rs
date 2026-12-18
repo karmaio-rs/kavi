@@ -193,7 +193,7 @@ impl Element {
 /// a `Meta` to pick it yourself or to add a media query:
 ///
 /// ```rust
-/// use kavi::head::{Head, Media, Meta};
+/// use kavi::view::head::{Head, Media, Meta};
 ///
 /// let head = Head::new().meta_tag(Meta::name("theme-color", "#111827").media(Media::Dark));
 /// ```
@@ -297,7 +297,7 @@ fn is_open_graph_name(name: &str) -> bool {
 /// A `<link>` tag, for links without a method of their own.
 ///
 /// ```rust
-/// use kavi::head::{Head, Link};
+/// use kavi::view::head::{Head, Link};
 ///
 /// let head = Head::new().link(
 ///     Link::new("search", "/opensearch.xml").attr("type", "application/opensearchdescription+xml"),
@@ -668,7 +668,7 @@ impl ImagePreview {
 /// [`Head::apple_touch_icon`](super::Head::apple_touch_icon). A URL converts into an `Icon`.
 ///
 /// ```rust
-/// use kavi::head::{Head, Icon, ImageType};
+/// use kavi::view::head::{Head, Icon, ImageType};
 ///
 /// let head = Head::new()
 ///     .icon(Icon::new("/favicon.svg").mime(ImageType::Svg))
@@ -731,7 +731,7 @@ impl Icon {
 /// An RSS or Atom feed, for [`Head::feed`](super::Head::feed).
 ///
 /// ```rust
-/// use kavi::head::{Feed, Head};
+/// use kavi::view::head::{Feed, Head};
 ///
 /// let head = Head::new().feed(Feed::atom("/feed.atom").title("Acme Atom"));
 /// ```
@@ -846,7 +846,7 @@ impl OgMedia {
 /// `OgImage`.
 ///
 /// ```rust
-/// use kavi::head::{Head, ImageType, OgImage};
+/// use kavi::view::head::{Head, ImageType, OgImage};
 ///
 /// let head = Head::new()
 ///     .og_image(OgImage::new("https://example.com/hero.jpg").alt("The hero").size(1200, 630).mime(ImageType::Jpeg))

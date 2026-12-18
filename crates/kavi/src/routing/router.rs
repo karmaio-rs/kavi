@@ -350,7 +350,7 @@ impl Router {
     ///
     /// Available with the `views` feature.
     #[cfg(feature = "views")]
-    pub fn with_head(&mut self, head: crate::head::Head) -> RouteGroup<'_> {
+    pub fn with_head(&mut self, head: crate::view::head::Head) -> RouteGroup<'_> {
         RouteGroup::new(self).with_head(head)
     }
 

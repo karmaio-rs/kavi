@@ -44,6 +44,8 @@ mod metadata;
 pub mod middleware;
 pub mod multipart;
 pub mod response;
+#[cfg(feature = "session")]
+pub mod session;
 pub mod sse;
 
 mod query;

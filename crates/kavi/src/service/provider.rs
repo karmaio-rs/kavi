@@ -99,7 +99,7 @@ pub trait Provider: Send + Sync + 'static {
     /// }
     /// ```
     #[cfg(feature = "views")]
-    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config) {
+    fn head(&self, head: &mut crate::view::head::HeadConfig, config: &Config) {
         let _ = (head, config);
     }
 
@@ -133,7 +133,7 @@ pub(crate) trait ErasedProvider: Send + Sync {
     #[cfg(feature = "views")]
     fn views(&self, views: &mut crate::view::ViewConfig, config: &Config);
     #[cfg(feature = "views")]
-    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config);
+    fn head(&self, head: &mut crate::view::head::HeadConfig, config: &Config);
     fn routes(&self, router: &mut Router) -> Result<(), Error>;
     fn boot<'a>(&'a self, services: &'a Services) -> LocalFuture<'a, Result<(), Error>>;
 }
@@ -167,7 +167,7 @@ impl<P: Provider> ErasedProvider for P {
 
     #[cfg(feature = "views")]
     #[inline]
-    fn head(&self, head: &mut crate::head::HeadConfig, config: &Config) {
+    fn head(&self, head: &mut crate::view::head::HeadConfig, config: &Config) {
         Provider::head(self, head, config);
     }
 

@@ -60,7 +60,7 @@ pub(crate) fn register(environment: &mut Environment<'static>, views: &Views) {
 /// `head()`: the page's head metadata as tags, for a layout's `<head>`.
 fn head() -> Result<Value, Error> {
     let context = context::current().map_err(|error| helper_error(&error))?;
-    crate::head::render_in(&context)
+    crate::view::head::render_in(&context)
         .map(Value::from_safe_string)
         .map_err(|error| helper_error(&error))
 }
@@ -77,7 +77,7 @@ fn url(app_url: &str, path: &str) -> String {
                 .map(ToString::to_string)
         })
         .unwrap_or_else(|| app_url.to_owned());
-    crate::url::join_origin(&origin, path)
+    crate::routing::url::join_origin(&origin, path)
 }
 
 /// `action("posts::show", post, page=2)`: a link to the route whose
@@ -94,7 +94,7 @@ fn action(name: &str, args: Rest<Value>, options: Kwargs) -> Result<String, Erro
         let value: Value = options.get(key)?;
         named.push((key.to_owned(), Box::new(Param(value)) as Box<dyn RouteArg>));
     }
-    crate::url::action(name, ArgValues::from_parts(positional, named))
+    crate::routing::url::action(name, ArgValues::from_parts(positional, named))
         .map(|uri| uri.to_string())
         .map_err(|error| helper_error(&error))
 }
@@ -149,7 +149,10 @@ mod session {
         value::{Enumerator, Kwargs, Object, ObjectRepr, Serde, Value},
     };
 
-    use crate::{http::Html, session::Session, validation::Errors};
+    use crate::{
+        http::{Html, session::Session},
+        validation::Errors,
+    };
 
     pub(super) fn register(environment: &mut Environment<'static>) {
         environment.add_function("csrf_token", || needed("csrf_token").map(|session| session.token()));

@@ -188,9 +188,9 @@ impl LoadedBody {
             BodyFormat::Json => {
                 let body: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_slice(self.raw.as_deref()?).ok()?;
-                body.get(crate::session::TOKEN)?.as_str().map(str::to_owned)
+                body.get(crate::http::session::TOKEN)?.as_str().map(str::to_owned)
             }
-            _ => self.form_text(crate::session::TOKEN).map(str::to_owned),
+            _ => self.form_text(crate::http::session::TOKEN).map(str::to_owned),
         }
     }
 

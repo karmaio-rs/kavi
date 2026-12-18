@@ -280,7 +280,7 @@ impl<'a> ResourceRoutes<'a> {
     /// Sets head metadata for every action's route, over its groups' own.
     /// Available with the `views` feature.
     #[cfg(feature = "views")]
-    pub fn with_head(&mut self, head: crate::head::Head) -> &mut Self {
+    pub fn with_head(&mut self, head: crate::view::head::Head) -> &mut Self {
         let declaration = self.declaration();
         declaration.head = super::route::layer_head(&declaration.head.take(), Some(head));
         self

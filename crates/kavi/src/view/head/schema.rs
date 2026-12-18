@@ -4,8 +4,8 @@
 //! at a time, and any `Serialize` struct that implements [`Schema`] becomes a type of its own:
 //!
 //! ```rust
-//! use kavi::head::Head;
-//! use kavi::head::schema::{Availability, Offer, Product, Schema, Thing};
+//! use kavi::view::head::Head;
+//! use kavi::view::head::schema::{Availability, Offer, Product, Schema, Thing};
 //!
 //! #[derive(serde::Serialize)]
 //! #[serde(rename_all = "camelCase")]
@@ -58,7 +58,7 @@ impl<T: Schema + ?Sized> Schema for &T {
 /// Any schema.org type, built one property at a time:
 ///
 /// ```rust
-/// use kavi::head::schema::Thing;
+/// use kavi::view::head::schema::Thing;
 ///
 /// let recipe = Thing::new("Recipe").set("name", "Pancakes").set("recipeYield", 4);
 /// ```
@@ -360,7 +360,7 @@ impl Serialize for Availability {
 /// add them.
 ///
 /// ```rust
-/// use kavi::head::schema::Breadcrumbs;
+/// use kavi::view::head::schema::Breadcrumbs;
 ///
 /// let trail = Breadcrumbs::new()
 ///     .item("Home", "https://example.com")
@@ -409,7 +409,7 @@ impl Schema for Breadcrumbs {
 /// Frequently asked questions and their answers, which serialize as `FAQPage`.
 ///
 /// ```rust
-/// use kavi::head::schema::Faq;
+/// use kavi::view::head::schema::Faq;
 ///
 /// let faq = Faq::new().question("Is it free?", "Yes, it is open source.");
 /// ```

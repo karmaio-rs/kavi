@@ -21,7 +21,7 @@ impl Urls<'_> {
     /// Resolves a path, such as `/hero.jpg`, against the origin. An absolute
     /// URL is returned as written.
     pub(crate) fn resolve(&self, href: &str) -> String {
-        crate::url::join_origin(self.origin, href)
+        crate::routing::url::join_origin(self.origin, href)
     }
 }
 

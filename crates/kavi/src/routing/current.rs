@@ -101,7 +101,7 @@ impl<'a> CurrentRoute<'a> {
     /// Returns the route's head metadata, with its groups' beneath it.
     #[cfg(feature = "views")]
     #[inline]
-    pub(crate) fn head(&self) -> Option<&'a crate::head::Head> {
+    pub(crate) fn head(&self) -> Option<&'a crate::view::head::Head> {
         self.info.head()
     }
 

@@ -58,7 +58,7 @@ impl SessionBackend {
 ///
 /// ```rust
 /// use jiff::SignedDuration;
-/// use kavi::{Error, service::Registrar, session::{Identity, SessionStore, Write}};
+/// use kavi::{Error, http::session::{Identity, SessionStore, Write}, service::Registrar};
 ///
 /// pub struct MemcachedStore;
 ///

@@ -31,9 +31,9 @@
 //!
 //! fn links() -> Result<(Uri, Uri), Error> {
 //!     // `/posts/{post}`
-//!     let post = kavi::url::route(show, ShowPost { post: 42 })?;
+//!     let post = kavi::routing::url::route(show, ShowPost { post: 42 })?;
 //!     // `/posts/{post}/comments/{comment}`
-//!     let comment = kavi::url::route(show_comment, (42, 7))?;
+//!     let comment = kavi::routing::url::route(show_comment, (42, 7))?;
 //!     Ok((post, comment))
 //! }
 //! ```

@@ -3,6 +3,7 @@
 use std::{
     any::{Any, TypeId},
     hash::{Hash, Hasher},
+    panic::Location,
     rc::Rc,
 };
 
@@ -16,25 +17,30 @@ pub(super) type Memo = Result<Rc<dyn Any>, Error>;
 /// A memoized computation's cell, shared by every caller waiting on it.
 pub(super) type MemoCell = Rc<OnceCell<Memo>>;
 
-/// Identifies one memoized computation: its output type and an optional key.
+/// Identifies one memoized computation: where it is called, its output
+/// type, and an optional key.
 ///
-/// Keys are compared by value, never only by hash, so distinct keys of the
-/// same output type always get distinct computations.
+/// The call site keeps unrelated computations of the same type apart. Keys
+/// are compared by value, never only by hash, so distinct keys of the same
+/// output type always get distinct computations.
 pub(super) struct MemoKey {
+    site: &'static Location<'static>,
     output: TypeId,
     key: Option<Box<dyn DynKey>>,
 }
 
 impl MemoKey {
-    pub(super) fn new<T: 'static>() -> Self {
+    pub(super) fn new<T: 'static>(site: &'static Location<'static>) -> Self {
         Self {
+            site,
             output: TypeId::of::<T>(),
             key: None,
         }
     }
 
-    pub(super) fn with<T: 'static, K: Hash + Eq + 'static>(key: K) -> Self {
+    pub(super) fn with<T: 'static, K: Hash + Eq + 'static>(site: &'static Location<'static>, key: K) -> Self {
         Self {
+            site,
             output: TypeId::of::<T>(),
             key: Some(Box::new(key)),
         }
@@ -43,7 +49,8 @@ impl MemoKey {
 
 impl PartialEq for MemoKey {
     fn eq(&self, other: &Self) -> bool {
-        self.output == other.output
+        self.site == other.site
+            && self.output == other.output
             && match (&self.key, &other.key) {
                 (None, None) => true,
                 (Some(key), Some(other)) => key.dyn_eq(other.as_any()),
@@ -56,6 +63,7 @@ impl Eq for MemoKey {}
 
 impl Hash for MemoKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
+        self.site.hash(state);
         self.output.hash(state);
         if let Some(key) = &self.key {
             key.as_any().type_id().hash(state);

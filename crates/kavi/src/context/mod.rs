@@ -43,8 +43,10 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
     fmt,
+    future::Future,
     hash::Hash,
     net::IpAddr,
+    panic::Location,
     rc::Rc,
 };
 
@@ -332,7 +334,15 @@ impl Context {
         self.slots.borrow_mut().remove(&TypeId::of::<T>()).and_then(downcast)
     }
 
-    /// Computes a value of type `T` once for this unit of work.
+    /// Computes a value of type `T` once for this unit of work, at this call site.
+    ///
+    /// Each call site memoizes on its own, so two places that compute a
+    /// value of the same type never share a result. Everything else the
+    /// value depends on must be the same on every call: pass varying inputs,
+    /// such as an ID, as the key of [`Self::once_for`] instead of capturing
+    /// them, because a captured input isn't part of what identifies the
+    /// result. A call inside a helper function is one call site, so every
+    /// caller of the helper shares its result.
     ///
     /// The first caller runs `init`; callers arriving while it runs wait for
     /// it and share its result, and later callers receive the stored result
@@ -353,26 +363,28 @@ impl Context {
     ///
     /// # Errors
     /// Returns a clone of the failure `init` returned, for every caller.
-    pub async fn once<T: 'static, E: Into<Error>>(
+    #[track_caller]
+    pub fn once<T: 'static, E: Into<Error>>(
         &self,
         init: impl AsyncFnOnce() -> Result<T, E>,
-    ) -> Result<Rc<T>, Error> {
-        self.memoize::<T, E>(MemoKey::new::<T>(), init).await
+    ) -> impl Future<Output = Result<Rc<T>, Error>> {
+        self.memoize::<T, E>(MemoKey::new::<T>(Location::caller()), init)
     }
 
-    /// Computes a value of type `T` once for each distinct `key` in this unit of work.
+    /// Computes a value of type `T` once for each distinct `key` in this unit of work, at this call site.
     ///
-    /// Keys are compared by value. Waiting, sharing, and failure behave as in
-    /// [`Self::once`].
+    /// Keys are compared by value. Call sites, waiting, sharing, and failure
+    /// behave as in [`Self::once`].
     ///
     /// # Errors
     /// Returns a clone of the failure `init` returned for this key, for every caller.
-    pub async fn once_for<T: 'static, E: Into<Error>, K: Hash + Eq + 'static>(
+    #[track_caller]
+    pub fn once_for<T: 'static, E: Into<Error>, K: Hash + Eq + 'static>(
         &self,
         key: K,
         init: impl AsyncFnOnce() -> Result<T, E>,
-    ) -> Result<Rc<T>, Error> {
-        self.memoize::<T, E>(MemoKey::with::<T, K>(key), init).await
+    ) -> impl Future<Output = Result<Rc<T>, Error>> {
+        self.memoize::<T, E>(MemoKey::with::<T, K>(Location::caller(), key), init)
     }
 
     async fn memoize<T: 'static, E: Into<Error>>(

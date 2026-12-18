@@ -11,6 +11,7 @@
 //! ```
 //!
 //! - Unquoted values are trimmed, and a `#` after whitespace starts a comment.
+//!   Backslashes in them are kept as written.
 //! - Double-quoted values may span lines and understand `\n`, `\r`, `\t`,
 //!   `\"`, `\\`, and `\$`.
 //! - Single-quoted values are kept exactly as written.
@@ -25,7 +26,7 @@
 
 use std::{collections::HashMap, fmt, io, path::Path};
 
-use super::Environment;
+use super::{Environment, environment::Lookup};
 
 /// Every problem found in one `.env` file.
 #[derive(Debug)]
@@ -109,6 +110,7 @@ impl Environment {
     /// ```
     ///
     /// - Unquoted values are trimmed, and a `#` after whitespace starts a comment.
+    ///   Backslashes in them are kept as written.
     /// - Double-quoted values may span lines and understand `\n`, `\r`, `\t`,
     ///   `\"`, `\\`, and `\$`.
     /// - Single-quoted values are kept exactly as written.
@@ -119,7 +121,9 @@ impl Environment {
     /// Variables already set always win over the file. The file is read into
     /// memory and never exported to the process, because changing the process
     /// environment needs `unsafe` code. Read settings through config sections;
-    /// libraries that read `std::env` directly don't see `.env` values.
+    /// libraries that read `std::env` directly don't see `.env` values. A
+    /// leading byte order mark is ignored. When the file assigns a variable more
+    /// than once, the last assignment wins.
     ///
     /// # Errors
     /// Returns every malformed line together, or the read error when the file
@@ -141,7 +145,7 @@ impl Environment {
     pub(crate) fn dotenv_str(mut self, text: &str) -> Result<Self, Vec<DotenvProblem>> {
         let parsed = parse(text, &self)?;
         for (name, value) in parsed {
-            if self.get(&name).is_none() {
+            if matches!(self.lookup(&name), Lookup::Missing) {
                 self = self.set(name, value);
             }
         }
@@ -151,6 +155,7 @@ impl Environment {
 
 /// Parses the file into its variables in order, interpolating against `process` first.
 fn parse(text: &str, process: &Environment) -> Result<Vec<(String, String)>, Vec<DotenvProblem>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut parser = Parser {
         chars: text.chars().collect(),
         position: 0,
@@ -271,18 +276,21 @@ impl Parser {
         self.bump();
         self.skip_inline_space();
         let lookup = |variable: &str| -> String {
-            process
-                .get(variable)
-                .map(str::to_owned)
-                .or_else(|| seen.get(variable).map(|&index| variables[index].1.clone()))
-                .unwrap_or_default()
+            match process.lookup(variable) {
+                Lookup::Text(value) => value.to_owned(),
+                Lookup::NotUnicode => String::new(),
+                Lookup::Missing => seen
+                    .get(variable)
+                    .map(|&index| variables[index].1.clone())
+                    .unwrap_or_default(),
+            }
         };
         let value = match self.peek() {
             Some('"') => {
                 self.bump();
                 let raw = self.double_quoted()?;
                 self.end_of_line()?;
-                interpolate(&raw, &lookup)?
+                interpolate(&raw, &lookup, Escapes::Encoded)?
             }
             Some('\'') => {
                 self.bump();
@@ -292,7 +300,7 @@ impl Parser {
             }
             _ => {
                 let raw = self.unquoted();
-                interpolate(&raw, &lookup)?
+                interpolate(&raw, &lookup, Escapes::None)?
             }
         };
         Ok(Some((name, value)))
@@ -326,7 +334,11 @@ impl Parser {
         value.trim().to_owned()
     }
 
-    /// Reads a double-quoted value up to its closing quote, keeping `\$` escaped for interpolation.
+    /// Reads a double-quoted value up to its closing quote.
+    ///
+    /// The result is encoded for [`Escapes::Encoded`]: every literal backslash
+    /// is written `\\` and every escaped dollar `\$`, so interpolation can tell
+    /// an escaped `\${A}` from a backslash followed by `${A}`.
     fn double_quoted(&mut self) -> Result<String, String> {
         let mut value = String::new();
         loop {
@@ -338,11 +350,10 @@ impl Parser {
                     Some('r') => value.push('\r'),
                     Some('t') => value.push('\t'),
                     Some('"') => value.push('"'),
-                    Some('\\') => value.push('\\'),
-                    // Kept as an escape so interpolation leaves the `$` literal.
+                    Some('\\') => value.push_str("\\\\"),
                     Some('$') => value.push_str("\\$"),
                     Some(other) => {
-                        value.push('\\');
+                        value.push_str("\\\\");
                         value.push(other);
                     }
                     None => return Err("the double-quoted value is never closed".to_owned()),
@@ -364,15 +375,31 @@ impl Parser {
     }
 }
 
-/// Replaces each `${NAME}` with its value; `\$` stays a literal `$`.
-fn interpolate(raw: &str, lookup: &impl Fn(&str) -> String) -> Result<String, String> {
+/// How backslashes in a value given to [`interpolate`] are read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    /// Backslashes are literal text.
+    None,
+    /// `\\` is a literal backslash and `\$` a literal dollar, as
+    /// [`Parser::double_quoted`] writes them.
+    Encoded,
+}
+
+/// Replaces each `${NAME}` with its value.
+fn interpolate(raw: &str, lookup: &impl Fn(&str) -> String, escapes: Escapes) -> Result<String, String> {
     let mut value = String::with_capacity(raw.len());
     let mut rest = raw;
-    while let Some(index) = rest.find(['$', '\\']) {
+    let special: &[char] = match escapes {
+        Escapes::None => &['$'],
+        Escapes::Encoded => &['$', '\\'],
+    };
+    while let Some(index) = rest.find(special) {
         value.push_str(&rest[..index]);
         let tail = &rest[index..];
-        if let Some(after) = tail.strip_prefix("\\$") {
-            value.push('$');
+        if escapes == Escapes::Encoded
+            && let Some(after) = tail.strip_prefix("\\$").or_else(|| tail.strip_prefix("\\\\"))
+        {
+            value.push_str(&tail[1..2]);
             rest = after;
         } else if let Some(after) = tail.strip_prefix("${") {
             let Some(end) = after.find('}') else {

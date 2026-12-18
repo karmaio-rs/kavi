@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ffi::OsString};
+use std::{collections::HashMap, ffi::OsString, fmt};
 
 /// The variables configuration sections are loaded from.
 ///
@@ -6,7 +6,9 @@ use std::{collections::HashMap, ffi::OsString};
 /// application uses by default. Tests build one explicitly with
 /// [`Self::empty`] and [`Self::set`], or start from the process environment
 /// and override a few variables.
-#[derive(Clone, Debug, Default)]
+///
+/// Values are often secrets, so `Debug` shows only the variables' names.
+#[derive(Clone, Default)]
 pub struct Environment {
     variables: HashMap<String, Variable>,
 }
@@ -75,6 +77,17 @@ impl Environment {
             Some(Variable::Text(value)) => Lookup::Text(value),
             Some(Variable::Invalid) => Lookup::NotUnicode,
         }
+    }
+}
+
+impl fmt::Debug for Environment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<&str> = self.variables.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        formatter
+            .debug_struct("Environment")
+            .field("variables", &names)
+            .finish_non_exhaustive()
     }
 }
 

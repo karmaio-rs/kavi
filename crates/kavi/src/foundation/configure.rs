@@ -323,7 +323,8 @@ impl Configuration {
     ///
     /// It applies whichever environment is used: the process environment and
     /// `.env`, an explicit [`Self::environment`], or [`Self::for_testing`]'s.
-    /// Later calls for the same variable win.
+    /// It is set before `.env` is read, so the file can't replace it and
+    /// `${NAME}` in the file sees it. Later calls for the same variable win.
     ///
     /// ```rust
     /// let configuration = kavi::Application::configure().with_env("SESSION_LIFETIME", "5");
@@ -356,18 +357,16 @@ impl Configuration {
         self
     }
 
-    /// Resolves the environment once: the explicit one or the loaded one, then overrides.
+    /// Resolves the environment once: the explicit one or the loaded one, with the overrides.
     pub(super) fn resolve_environment(&mut self) -> Result<&Environment, Error> {
-        let mut environment = match self.environment.take() {
-            Some(environment) => environment,
+        let overrides = std::mem::take(&mut self.overrides);
+        let environment = match self.environment.take() {
+            Some(environment) => with_overrides(environment, overrides),
             None => match &self.testing {
-                Some(base) => testing_environment(base)?,
-                None => process_environment()?,
+                Some(base) => testing_environment(base, overrides)?,
+                None => process_environment(overrides)?,
             },
         };
-        for (name, value) in self.overrides.drain(..) {
-            environment = environment.set(name, value);
-        }
         Ok(self.environment.insert(environment))
     }
 
@@ -595,12 +594,21 @@ fn register_views(services: &mut Registrar<'_>, views: crate::view::Views) {
     });
 }
 
-/// Reads the process environment with the base directory's `.env` file beneath it.
+/// Sets each override on top of `environment`, later ones winning.
+fn with_overrides(environment: Environment, overrides: Vec<(String, String)>) -> Environment {
+    overrides
+        .into_iter()
+        .fold(environment, |environment, (name, value)| environment.set(name, value))
+}
+
+/// Reads the process environment and the overrides, with the base directory's `.env` file beneath them.
 ///
-/// The base directory comes from `APP_BASE_PATH` in the process environment,
-/// because `.env` can't name the directory it is read from.
-fn process_environment() -> Result<Environment, Error> {
-    let process = Environment::process();
+/// The base directory comes from `APP_BASE_PATH` in the process environment
+/// or an override, because `.env` can't name the directory it is read from.
+/// The overrides are set before `.env` is read, so they win over the file and
+/// its `${NAME}` references see them.
+fn process_environment(overrides: Vec<(String, String)>) -> Result<Environment, Error> {
+    let process = with_overrides(Environment::process(), overrides);
     let base = process
         .get("APP_BASE_PATH")
         .filter(|path| !path.trim().is_empty())
@@ -608,12 +616,12 @@ fn process_environment() -> Result<Environment, Error> {
     Ok(process.dotenv(base.join(".env"))?)
 }
 
-/// Reads a test run's environment: the process over `.env.testing`, or `.env` without one.
-fn testing_environment(base: &Path) -> Result<Environment, Error> {
+/// Reads a test run's environment: the process and the overrides over `.env.testing`, or `.env` without one.
+fn testing_environment(base: &Path, overrides: Vec<(String, String)>) -> Result<Environment, Error> {
     let testing = base.join(".env.testing");
     let file = if testing.is_file() { testing } else { base.join(".env") };
     let environment = Environment::process()
         .set("APP_ENV", "testing")
         .set("APP_BASE_PATH", base.to_string_lossy());
-    Ok(environment.dotenv(file)?)
+    Ok(with_overrides(environment, overrides).dotenv(file)?)
 }

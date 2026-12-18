@@ -80,19 +80,19 @@ impl<T: FromEnv> Field for Option<T> {
     }
 }
 
-/// Splits the text on the separator and parses each trimmed item. An empty
-/// value is an empty list.
+/// Splits the text on the separator and parses each trimmed item. Empty items,
+/// such as after a trailing separator, are left out, so an empty value is an
+/// empty list.
 impl<T: FromEnv> Field for Vec<T> {
     fn load(source: Source<'_>, spec: &FieldSpec) -> Result<Self, ProblemKind> {
         let separator = spec.separator.unwrap_or(",");
         parse(source, |text| {
-            if text.trim().is_empty() {
-                return Ok(Vec::new());
-            }
             text.split(separator)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
                 .enumerate()
                 .map(|(index, item)| {
-                    T::from_env(item.trim())
+                    T::from_env(item)
                         .map_err(|error| ValueError::new(format!("item {} is invalid: {error}", index + 1)))
                 })
                 .collect()

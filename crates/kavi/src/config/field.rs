@@ -2,13 +2,16 @@
 
 use std::borrow::Cow;
 
-use super::{Environment, FromEnv, Problem, ProblemKind, Secret, ValueError, environment::Lookup};
+use super::{Config, Environment, FromEnv, Problem, ProblemKind, Secret, ValueError, environment::Lookup};
 
 /// How one field is read: its variable, default, and list separator.
 #[derive(Clone, Debug)]
 pub struct FieldSpec {
     /// The environment variable.
     pub variable: Cow<'static, str>,
+    /// Variables read in order when [`variable`](Self::variable) is unset,
+    /// such as an older name for the same setting.
+    pub fallbacks: Vec<Cow<'static, str>>,
     /// The text used when the variable is unset.
     pub default: Option<&'static str>,
     /// The separator for list fields; `,` when not given.
@@ -21,6 +24,7 @@ impl FieldSpec {
     pub const fn new(variable: &'static str) -> Self {
         Self {
             variable: Cow::Borrowed(variable),
+            fallbacks: Vec::new(),
             default: None,
             separator: None,
         }
@@ -31,9 +35,20 @@ impl FieldSpec {
     pub fn named(variable: impl Into<String>) -> Self {
         Self {
             variable: Cow::Owned(variable.into()),
+            fallbacks: Vec::new(),
             default: None,
             separator: None,
         }
+    }
+
+    /// Reads `variable` when the variables before it are unset.
+    ///
+    /// The first variable that is set is used. When none is, the default
+    /// applies, and a missing-variable report names them all.
+    #[must_use]
+    pub fn fallback(mut self, variable: impl Into<Cow<'static, str>>) -> Self {
+        self.fallbacks.push(variable.into());
+        self
     }
 
     /// Uses `default` when the variable is unset. It is parsed like the variable would be.
@@ -136,14 +151,22 @@ fn parse<T>(source: Source<'_>, parse: impl FnOnce(&str) -> Result<T, ValueError
 /// Collects every field's problem while one section loads.
 pub struct Loader<'a> {
     environment: &'a Environment,
+    /// The sections loaded earlier in this pass.
+    config: &'a Config,
     section: &'static str,
     problems: &'a mut Vec<Problem>,
 }
 
 impl<'a> Loader<'a> {
-    pub(crate) fn new(environment: &'a Environment, section: &'static str, problems: &'a mut Vec<Problem>) -> Self {
+    pub(crate) fn new(
+        environment: &'a Environment,
+        config: &'a Config,
+        section: &'static str,
+        problems: &'a mut Vec<Problem>,
+    ) -> Self {
         Self {
             environment,
+            config,
             section,
             problems,
         }
@@ -152,20 +175,53 @@ impl<'a> Loader<'a> {
     /// Loads one field, recording its problem and returning `None` when it fails.
     pub fn field<T: Field>(&mut self, spec: FieldSpec) -> Option<T> {
         let environment = self.environment;
-        let source = match environment.lookup(&spec.variable) {
-            Lookup::Text(text) => Source::Variable(text),
-            Lookup::NotUnicode => {
+        let found = std::iter::once(&spec.variable)
+            .chain(&spec.fallbacks)
+            .find_map(|variable| match environment.lookup(variable) {
+                Lookup::Missing => None,
+                lookup => Some((variable.clone(), lookup)),
+            });
+        let (variable, source) = match found {
+            Some((variable, Lookup::Text(text))) => (variable, Source::Variable(text)),
+            Some((variable, _)) => {
                 self.record(
-                    spec.variable,
+                    variable,
                     ProblemKind::Invalid(ValueError::new("the value isn't valid UTF-8")),
                 );
                 return None;
             }
-            Lookup::Missing => spec.default.map_or(Source::Missing, Source::Default),
+            None => (
+                spec.variable.clone(),
+                spec.default.map_or(Source::Missing, Source::Default),
+            ),
         };
-        T::load(source, &spec)
-            .map_err(|kind| self.record(spec.variable, kind))
-            .ok()
+        match T::load(source, &spec) {
+            Ok(value) => Some(value),
+            Err(kind) => {
+                self.problems.push(Problem {
+                    section: self.section,
+                    fallbacks: if matches!(kind, ProblemKind::Missing) {
+                        spec.fallbacks
+                    } else {
+                        Vec::new()
+                    },
+                    variable: Some(variable),
+                    kind,
+                });
+                None
+            }
+        }
+    }
+
+    /// Returns section `T` when it was declared before the one loading and loaded without problems.
+    ///
+    /// Sections load in the order they are first declared, and the
+    /// framework's sections, such as [`AppConfig`](super::AppConfig), are
+    /// always declared first. `None` records nothing: a section that failed
+    /// has reported its own problems.
+    #[inline]
+    pub fn section<T: Send + Sync + 'static>(&self) -> Option<&'a T> {
+        self.config.get::<T>()
     }
 
     /// Returns the environment sections are loaded from.
@@ -184,10 +240,26 @@ impl<'a> Loader<'a> {
         self.record(variable.into(), ProblemKind::Missing);
     }
 
+    /// Records that the whole section is invalid, rather than one variable.
+    pub(crate) fn whole_section_invalid(&mut self, reason: impl Into<Cow<'static, str>>) {
+        self.problems.push(Problem {
+            section: self.section,
+            variable: None,
+            fallbacks: Vec::new(),
+            kind: ProblemKind::Invalid(ValueError::new(reason)),
+        });
+    }
+
+    /// Returns how many problems the whole pass has recorded so far.
+    pub(crate) fn recorded(&self) -> usize {
+        self.problems.len()
+    }
+
     fn record(&mut self, variable: Cow<'static, str>, kind: ProblemKind) {
         self.problems.push(Problem {
             section: self.section,
             variable: Some(variable),
+            fallbacks: Vec::new(),
             kind,
         });
     }

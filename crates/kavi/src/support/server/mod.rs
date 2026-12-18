@@ -41,7 +41,7 @@ use karmaio::net::tcp::TcpListener;
 
 use crate::{
     Application, Error,
-    config::{Config, FieldSpec, Loader, Section, Sections},
+    config::{Config, Section, Sections},
     foundation::{Host, Stop, Worker},
 };
 
@@ -63,40 +63,29 @@ pub use vakya::error::Error as ConnectionError;
 ///
 /// A zero `SERVER_MAX_CONNECTIONS` removes the limit, and a zero timeout
 /// disables it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Section)]
+#[section(crate = "crate")]
 #[non_exhaustive]
 pub struct ServerConfig {
     /// The address or host name to listen on. Use `0.0.0.0` or `::` to listen
     /// on every interface, as containers need.
+    #[env("SERVER_HOST", default = "127.0.0.1")]
     pub host: String,
     /// The port to listen on.
+    #[env("SERVER_PORT", default = "8000")]
     pub port: u16,
     /// How many connections the process holds open at once, divided evenly
     /// across workers, or `0` for no limit. Past the limit, new connections
     /// wait to be accepted.
+    #[env("SERVER_MAX_CONNECTIONS", default = "8192")]
     pub max_connections: usize,
     /// How long a connection may wait for a request before it closes. Keep it
     /// above the idle timeout of the proxy in front of the server.
+    #[env("SERVER_IDLE_TIMEOUT", default = "75s")]
     pub idle_timeout: SignedDuration,
     /// How long a request body may go without sending bytes before reading it fails.
+    #[env("SERVER_BODY_TIMEOUT", default = "60s")]
     pub body_timeout: SignedDuration,
-}
-
-impl Section for ServerConfig {
-    fn load(loader: &mut Loader<'_>) -> Option<Self> {
-        let host = loader.field::<String>(FieldSpec::new("SERVER_HOST").default("127.0.0.1"));
-        let port = loader.field::<u16>(FieldSpec::new("SERVER_PORT").default("8000"));
-        let max_connections = loader.field::<usize>(FieldSpec::new("SERVER_MAX_CONNECTIONS").default("8192"));
-        let idle_timeout = loader.field::<SignedDuration>(FieldSpec::new("SERVER_IDLE_TIMEOUT").default("75s"));
-        let body_timeout = loader.field::<SignedDuration>(FieldSpec::new("SERVER_BODY_TIMEOUT").default("60s"));
-        Some(Self {
-            host: host?,
-            port: port?,
-            max_connections: max_connections?,
-            idle_timeout: idle_timeout?,
-            body_timeout: body_timeout?,
-        })
-    }
 }
 
 /// Returns the bundled HTTP/1 host, configured by [`ServerConfig`].

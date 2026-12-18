@@ -1,7 +1,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{
-    Attribute, Data, DeriveInput, Fields, GenericArgument, Index, LitStr, Member, PathArguments, Token, Type,
+    Attribute, Data, DeriveInput, Expr, Fields, GenericArgument, Index, LitStr, Member, PathArguments, Token, Type,
     parse::ParseStream, parse_quote, spanned::Spanned,
 };
 
@@ -17,7 +17,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut loads = Vec::new();
     let mut initializers = Vec::new();
     for (index, field) in data.fields.iter().enumerate() {
-        let spec = field_spec(&field.attrs, field.span())?;
+        let source = field_source(&field.attrs, field.span())?;
         let ty = &field.ty;
         let local = format_ident!("__kavi_field_{index}", span = Span::mixed_site());
         let member = field
@@ -25,26 +25,48 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             .clone()
             .map_or_else(|| Member::Unnamed(Index::from(index)), Member::Named);
         let configuration = attributes::configuration(&field.attrs)?;
-        let FieldSpec {
-            variable,
-            default,
-            separator,
-        } = spec;
-        if let Some(separator) = &separator
-            && !is_list(ty)
-        {
-            return Err(syn::Error::new_spanned(
+        let load = match source {
+            FieldSource::Env {
+                variable,
+                fallbacks,
+                default,
                 separator,
-                "`separator` only applies to a `Vec` field, or a `Vec` inside `Option` or `Secret`",
-            ));
-        }
-        let default = default.map(|default| quote!(.default(#default)));
-        let separator = separator.map(|separator| quote!(.separator(#separator)));
-        loads.push(quote_spanned! {ty.span()=>
+            } => {
+                if let Some(separator) = &separator
+                    && !is_list(ty)
+                {
+                    return Err(syn::Error::new_spanned(
+                        separator,
+                        "`separator` only applies to a `Vec` field, or a `Vec` inside `Option` or `Secret`",
+                    ));
+                }
+                let default = default.map(|default| quote!(.default(#default)));
+                let separator = separator.map(|separator| quote!(.separator(#separator)));
+                quote_spanned! {ty.span()=>
+                    #loader.field::<#ty>(
+                        #path::config::FieldSpec::new(#variable) #(.fallback(#fallbacks))* #default #separator
+                    )
+                }
+            }
+            FieldSource::Default(Some(default)) => quote_spanned! {default.span()=>
+                ::core::option::Option::<#ty>::Some(#default)
+            },
+            FieldSource::Default(None) => quote_spanned! {ty.span()=>
+                ::core::option::Option::Some(<#ty as ::core::default::Default>::default())
+            },
+            FieldSource::With(function) => {
+                let label = match &member {
+                    Member::Named(ident) => format!("{name}.{ident}"),
+                    Member::Unnamed(index) => format!("{name}.{}", index.index),
+                };
+                quote_spanned! {function.span()=>
+                    #path::__private::config::with::<#ty>(#loader, #label, #function)
+                }
+            }
+        };
+        loads.push(quote! {
             #(#configuration)*
-            let #local = #loader.field::<#ty>(
-                #path::config::FieldSpec::new(#variable) #default #separator
-            );
+            let #local: ::core::option::Option<#ty> = #load;
         });
         initializers.push(quote! {
             #(#configuration)*
@@ -98,61 +120,120 @@ fn crate_path(attrs: &[Attribute]) -> syn::Result<syn::Path> {
     attributes::crate_path(attr.meta.require_list()?.tokens.clone())
 }
 
-struct FieldSpec {
-    variable: LitStr,
-    default: Option<LitStr>,
-    separator: Option<LitStr>,
+/// Where one field's value comes from.
+enum FieldSource {
+    /// `#[env("VARIABLE", "FALLBACK", default = "..", separator = "..")]`.
+    Env {
+        variable: LitStr,
+        fallbacks: Vec<LitStr>,
+        default: Option<LitStr>,
+        separator: Option<LitStr>,
+    },
+    /// `#[section(default = expr)]`, or `#[section(default)]` for `Default::default()`.
+    Default(Option<Expr>),
+    /// `#[section(with = path)]`.
+    With(syn::Path),
 }
 
-fn field_spec(attrs: &[Attribute], span: Span) -> syn::Result<FieldSpec> {
-    let mut directives = attrs.iter().filter(|attr| attr.path().is_ident("env"));
-    let Some(attr) = directives.next() else {
-        return Err(syn::Error::new(
-            span,
-            "every section field needs `#[env(\"VARIABLE\")]` naming the environment variable it is read from",
-        ));
-    };
-    if let Some(duplicate) = directives.next() {
+fn field_source(attrs: &[Attribute], span: Span) -> syn::Result<FieldSource> {
+    let mut envs = attrs.iter().filter(|attr| attr.path().is_ident("env"));
+    let mut sections = attrs.iter().filter(|attr| attr.path().is_ident("section"));
+    let (env, section) = (envs.next(), sections.next());
+    if let Some(duplicate) = envs.next() {
         return Err(syn::Error::new_spanned(duplicate, "env may only be specified once"));
     }
-    attr.parse_args_with(|input: ParseStream<'_>| {
-        let variable: LitStr = input.parse()?;
-        let text = variable.value();
-        if text.is_empty() || text.contains(['=', '\0']) {
-            return Err(syn::Error::new_spanned(
-                &variable,
-                "an environment variable name must be nonempty and cannot contain `=` or NUL",
-            ));
+    if let Some(duplicate) = sections.next() {
+        return Err(syn::Error::new_spanned(duplicate, "section may only be specified once"));
+    }
+    match (env, section) {
+        (Some(env), None) => env.parse_args_with(env_source),
+        (None, Some(section)) => section_source(section),
+        (Some(_), Some(section)) => Err(syn::Error::new_spanned(
+            section,
+            "a field is read with `#[env(..)]` or `#[section(..)]`, not both",
+        )),
+        (None, None) => Err(syn::Error::new(
+            span,
+            "every section field needs `#[env(\"VARIABLE\")]`, `#[section(default = ..)]`, or `#[section(with = ..)]`",
+        )),
+    }
+}
+
+fn variable_name(input: ParseStream<'_>) -> syn::Result<LitStr> {
+    let variable: LitStr = input.parse()?;
+    let text = variable.value();
+    if text.is_empty() || text.contains(['=', '\0']) {
+        return Err(syn::Error::new_spanned(
+            &variable,
+            "an environment variable name must be nonempty and cannot contain `=` or NUL",
+        ));
+    }
+    Ok(variable)
+}
+
+fn env_source(input: ParseStream<'_>) -> syn::Result<FieldSource> {
+    let variable = variable_name(input)?;
+    let mut fallbacks = Vec::new();
+    let mut default = None;
+    let mut separator = None;
+    while !input.is_empty() {
+        input.parse::<Token![,]>()?;
+        if input.is_empty() {
+            break;
         }
-        let mut default = None;
-        let mut separator = None;
-        while !input.is_empty() {
-            input.parse::<Token![,]>()?;
-            if input.is_empty() {
-                break;
+        if input.peek(LitStr) {
+            if default.is_some() || separator.is_some() {
+                return Err(input.error("fallback variables come before `default` and `separator`"));
             }
-            let key: syn::Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
-            let value: LitStr = input.parse()?;
-            let slot = if key == "default" {
-                &mut default
-            } else if key == "separator" {
-                if value.value().is_empty() {
-                    return Err(syn::Error::new_spanned(&value, "a separator cannot be empty"));
-                }
-                &mut separator
-            } else {
-                return Err(syn::Error::new_spanned(key, "expected `default` or `separator`"));
-            };
-            if slot.is_some() {
-                return Err(syn::Error::new_spanned(key, "this option may only be specified once"));
-            }
-            *slot = Some(value);
+            fallbacks.push(variable_name(input)?);
+            continue;
         }
-        Ok(FieldSpec {
-            variable,
-            default,
-            separator,
-        })
+        let key: syn::Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        let value: LitStr = input.parse()?;
+        let slot = if key == "default" {
+            &mut default
+        } else if key == "separator" {
+            if value.value().is_empty() {
+                return Err(syn::Error::new_spanned(&value, "a separator cannot be empty"));
+            }
+            &mut separator
+        } else {
+            return Err(syn::Error::new_spanned(key, "expected `default` or `separator`"));
+        };
+        if slot.is_some() {
+            return Err(syn::Error::new_spanned(key, "this option may only be specified once"));
+        }
+        *slot = Some(value);
+    }
+    Ok(FieldSource::Env {
+        variable,
+        fallbacks,
+        default,
+        separator,
     })
+}
+
+fn section_source(attr: &Attribute) -> syn::Result<FieldSource> {
+    let mut source = None;
+    attr.parse_nested_meta(|meta| {
+        if source.is_some() {
+            return Err(meta.error("a field takes one of `default` or `with`"));
+        }
+        if meta.path.is_ident("default") {
+            let default = if meta.input.peek(Token![=]) {
+                Some(meta.value()?.parse::<Expr>()?)
+            } else {
+                None
+            };
+            source = Some(FieldSource::Default(default));
+            Ok(())
+        } else if meta.path.is_ident("with") {
+            source = Some(FieldSource::With(meta.value()?.parse()?));
+            Ok(())
+        } else {
+            Err(meta.error("expected `default`, `default = ..`, or `with = ..`"))
+        }
+    })?;
+    source.ok_or_else(|| syn::Error::new_spanned(attr, "expected `default`, `default = ..`, or `with = ..`"))
 }

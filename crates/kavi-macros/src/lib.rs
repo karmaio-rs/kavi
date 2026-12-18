@@ -286,12 +286,20 @@ pub fn derive_input_field(input: TokenStream) -> TokenStream {
 
 /// Implements `kavi::config::Section`, loading a struct's fields from environment variables.
 ///
-/// Every field takes `#[env("VARIABLE")]`. Add `default = "text"` to use that
-/// text when the variable is unset, parsed exactly like the variable would be,
-/// and `separator = ";"` to split a `Vec` field on something other than `,`.
-/// Fields have any type implementing `kavi::config::FromEnv`, or an `Option`,
-/// `Vec`, or `Secret` of one. Fields may be conditionally compiled.
-/// `#[section(crate = "framework_alias")]` supports a renamed Kavi crate.
+/// Every field takes one of:
+///
+/// - `#[env("VARIABLE", "FALLBACK", default = "text", separator = ";")]`:
+///   the first set variable, else the default text parsed the same way.
+///   Fallbacks, `default`, and `separator` (for `Vec` fields) are optional.
+/// - `#[section(default = expr)]` or `#[section(default)]`: a value no
+///   variable sets.
+/// - `#[section(with = function)]`: a `fn(&mut kavi::config::Loader<'_>) ->
+///   Option<T>` that loads the field.
+///
+/// `#[env]` fields have any type implementing `kavi::config::FromEnv`, a
+/// `Vec` of one, or an `Option` or `Secret` of a field type. Fields may be
+/// conditionally compiled. `#[section(crate = "framework_alias")]` on the
+/// struct supports a renamed Kavi crate.
 #[proc_macro_derive(Section, attributes(env, section))]
 pub fn derive_section(input: TokenStream) -> TokenStream {
     section::expand(parse_macro_input!(input as DeriveInput))

@@ -28,50 +28,59 @@ use crate::{
 /// | [`same_site`](Self::same_site) | `SESSION_SAME_SITE` | `lax` |
 ///
 /// [`files`](Self::files) and [`lottery`](Self::lottery) have no variable.
-/// To change them, compute the section in `with_config`:
+/// To change them, amend the section in `with_config`:
 ///
 /// ```rust
-/// use kavi::{Application, config::Section, session::{Lottery, SessionConfig}};
+/// use kavi::{Application, session::{Lottery, SessionConfig}};
 ///
 /// let configuration = Application::configure().with_config(|sections| {
-///     sections.compute(|loader| {
-///         let mut session = SessionConfig::load(loader)?;
-///         session.lottery = Lottery::odds(1, 50);
-///         Some(session)
-///     });
+///     sections.amend::<SessionConfig>(|session, _loader| session.lottery = Lottery::odds(1, 50));
 /// });
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Section)]
+#[section(crate = "crate")]
 #[non_exhaustive]
 pub struct SessionConfig {
     /// Where sessions are kept. The default is the encrypted session cookie.
+    #[env("SESSION_DRIVER", default = "cookie")]
     pub driver: SessionDriver,
     /// How long an idle session lasts. `SESSION_LIFETIME` is in minutes, or a
     /// duration with a unit, such as `2h`.
+    #[section(with = load_lifetime)]
     pub lifetime: SignedDuration,
     /// Whether the session ends when the browser closes.
+    #[env("SESSION_EXPIRE_ON_CLOSE", default = "false")]
     pub expire_on_close: bool,
     /// Whether stores other than the cookie encrypt the session's data. The
     /// `cookie` driver always encrypts.
+    #[env("SESSION_ENCRYPT", default = "false")]
     pub encrypt: bool,
     /// The directory where the `file` driver keeps sessions. A relative path
     /// is under the application's base path.
+    #[section(default = PathBuf::from("storage/framework/sessions"))]
     pub files: PathBuf,
     /// The odds that a request also removes expired sessions.
+    #[section(default = Lottery::odds(2, 100))]
     pub lottery: Lottery,
     /// The session cookie's name.
+    #[section(with = load_cookie)]
     pub cookie: String,
     /// The path the browser sends the session cookie for.
+    #[env("SESSION_PATH", default = "/")]
     pub path: String,
     /// The domain the browser sends the session cookie for. `None` sends it
     /// only to the host that set it.
+    #[env("SESSION_DOMAIN")]
     pub domain: Option<String>,
     /// Whether the browser sends the cookie only over HTTPS. `None` decides
     /// from `APP_URL`: only over HTTPS when it starts with `https`.
+    #[env("SESSION_SECURE_COOKIE")]
     pub secure: Option<bool>,
     /// Whether the cookie is hidden from JavaScript.
+    #[env("SESSION_HTTP_ONLY", default = "true")]
     pub http_only: bool,
     /// The cookie's `SameSite` attribute.
+    #[section(with = load_same_site)]
     pub same_site: SameSite,
 }
 
@@ -87,34 +96,29 @@ impl SessionConfig {
     }
 }
 
-impl Section for SessionConfig {
-    fn load(loader: &mut Loader<'_>) -> Option<Self> {
-        let driver = loader.field::<SessionDriver>(FieldSpec::new("SESSION_DRIVER").default("cookie"));
-        let lifetime = loader.field::<Lifetime>(FieldSpec::new("SESSION_LIFETIME").default("120"));
-        let expire_on_close = loader.field::<bool>(FieldSpec::new("SESSION_EXPIRE_ON_CLOSE").default("false"));
-        let encrypt = loader.field::<bool>(FieldSpec::new("SESSION_ENCRYPT").default("false"));
-        let cookie = loader.field::<Option<String>>(FieldSpec::new("SESSION_COOKIE"));
-        let path = loader.field::<String>(FieldSpec::new("SESSION_PATH").default("/"));
-        let domain = loader.field::<Option<String>>(FieldSpec::new("SESSION_DOMAIN"));
-        let secure = loader.field::<Option<bool>>(FieldSpec::new("SESSION_SECURE_COOKIE"));
-        let http_only = loader.field::<bool>(FieldSpec::new("SESSION_HTTP_ONLY").default("true"));
-        let same_site = loader.field::<CookieSameSite>(FieldSpec::new("SESSION_SAME_SITE").default("lax"));
-        let app_name = loader.environment().get("APP_NAME").unwrap_or("Kavi").to_owned();
-        Some(Self {
-            driver: driver?,
-            lifetime: lifetime?.0,
-            expire_on_close: expire_on_close?,
-            encrypt: encrypt?,
-            files: PathBuf::from("storage/framework/sessions"),
-            lottery: Lottery::odds(2, 100),
-            cookie: cookie?.unwrap_or_else(|| format!("{}_session", slug(&app_name))),
-            path: path?,
-            domain: domain?,
-            secure: secure?,
-            http_only: http_only?,
-            same_site: same_site?.0,
-        })
-    }
+/// Reads `SESSION_LIFETIME`, in minutes or as a duration with a unit.
+fn load_lifetime(loader: &mut Loader<'_>) -> Option<SignedDuration> {
+    loader
+        .field::<Lifetime>(FieldSpec::new("SESSION_LIFETIME").default("120"))
+        .map(|lifetime| lifetime.0)
+}
+
+/// Reads `SESSION_COOKIE`, or names the cookie after the application.
+fn load_cookie(loader: &mut Loader<'_>) -> Option<String> {
+    let cookie = loader.field::<Option<String>>(FieldSpec::new("SESSION_COOKIE"))?;
+    Some(cookie.unwrap_or_else(|| {
+        // The `app` section loads first. When it failed, its problems stop
+        // startup, so the name used here is never seen.
+        let name = loader.section::<AppConfig>().map_or("kavi", |app| app.name.as_str());
+        format!("{}_session", slug(name))
+    }))
+}
+
+/// Reads `SESSION_SAME_SITE`.
+fn load_same_site(loader: &mut Loader<'_>) -> Option<SameSite> {
+    loader
+        .field::<CookieSameSite>(FieldSpec::new("SESSION_SAME_SITE").default("lax"))
+        .map(|same_site| same_site.0)
 }
 
 /// Where sessions are kept, read from `SESSION_DRIVER`.

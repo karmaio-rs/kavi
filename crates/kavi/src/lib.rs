@@ -187,6 +187,11 @@ pub mod __private {
     pub use regex;
     pub use serde;
 
+    /// Support for `#[derive(Section)]`.
+    pub mod config {
+        pub use crate::config::generated::*;
+    }
+
     /// Support for `#[derive(Input)]`.
     pub mod decode {
         pub use crate::http::input::decode::generated::*;

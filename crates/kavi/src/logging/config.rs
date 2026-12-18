@@ -34,22 +34,19 @@ use crate::config::{FieldSpec, FromEnv, Loader, Section, ValueError};
 /// never capped. Kavi's own `kavi::` lines and path or workspace crates are
 /// never dependencies.
 ///
-/// To give channels formats of their own, build the section in code. Channels
-/// built in code replace `LOG_CHANNEL` and the per-channel levels:
+/// To give channels formats of their own, amend the section in code.
+/// Channels set in code replace `LOG_CHANNEL` and the per-channel levels:
 ///
 /// ```rust
 /// use kavi::Application;
 /// use kavi::logging::{LogChannel, LogFormat, Logging};
 ///
 /// let configuration = Application::configure().with_config(|sections| {
-///     sections.compute(|loader| {
-///         Some(Logging {
-///             channels: vec![
-///                 LogChannel::stderr(),
-///                 LogChannel::daily().level("warn").format(LogFormat::Json),
-///             ],
-///             ..Logging::load(loader)?
-///         })
+///     sections.amend::<Logging>(|logging, _loader| {
+///         logging.channels = vec![
+///             LogChannel::stderr(),
+///             LogChannel::daily().level("warn").format(LogFormat::Json),
+///         ];
 ///     });
 /// });
 /// ```

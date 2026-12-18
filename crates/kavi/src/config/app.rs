@@ -27,33 +27,43 @@ use super::{FieldSpec, FromEnv, Loader, Section, ValueError};
 /// | [`shutdown_timeout`](Self::shutdown_timeout) | `APP_SHUTDOWN_TIMEOUT` | `20s` |
 /// | [`key`](Self::key) | `APP_KEY` | none |
 /// | [`previous_keys`](Self::previous_keys) | `APP_PREVIOUS_KEYS` | none |
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Section)]
+#[section(crate = "crate")]
 #[non_exhaustive]
 pub struct AppConfig {
     /// The application's name, for logs and pages.
+    #[env("APP_NAME", default = "Kavi")]
     pub name: String,
     /// The environment the application runs in.
+    #[env("APP_ENV", default = "production")]
     pub env: AppEnvironment,
     /// Whether failures show debugging details. Never enable it in production.
+    #[env("APP_DEBUG", default = "false")]
     pub debug: bool,
     /// The application's public URL, for links built outside a request.
+    #[section(with = load_url)]
     pub url: Uri,
     /// The directory holding `.env`, `public`, `storage`, and the other
     /// application directories.
     ///
     /// The `.env` file is read from this directory, so set `APP_BASE_PATH` in
     /// the process environment, not in `.env`.
+    #[section(with = load_base_path)]
     pub base_path: PathBuf,
     /// How many worker threads serve the application, or `None` for one per
     /// available core.
+    #[env("APP_WORKERS")]
     pub workers: Option<NonZeroUsize>,
     /// How long hosts may finish in-flight work after a stop signal.
+    #[env("APP_SHUTDOWN_TIMEOUT", default = "20s")]
     pub shutdown_timeout: SignedDuration,
     /// The key that encrypts the session and other values, written as
     /// `base64:` followed by 32 base64-encoded bytes.
+    #[env("APP_KEY")]
     pub key: Option<AppKey>,
     /// Keys that encrypted values before [`key`](Self::key) replaced them,
     /// separated by commas, so those values can still be decrypted.
+    #[env("APP_PREVIOUS_KEYS", default = "")]
     pub previous_keys: Vec<AppKey>,
 }
 
@@ -90,36 +100,21 @@ impl AppConfig {
     }
 }
 
-impl Section for AppConfig {
-    fn load(loader: &mut Loader<'_>) -> Option<Self> {
-        let name = loader.field::<String>(FieldSpec::new("APP_NAME").default("Kavi"));
-        let env = loader.field::<AppEnvironment>(FieldSpec::new("APP_ENV").default("production"));
-        let debug = loader.field::<bool>(FieldSpec::new("APP_DEBUG").default("false"));
-        let url = loader.field::<Uri>(FieldSpec::new("APP_URL").default("http://localhost:8000"));
-        let base_path = loader.field::<Option<PathBuf>>(FieldSpec::new("APP_BASE_PATH"));
-        let workers = loader.field::<Option<NonZeroUsize>>(FieldSpec::new("APP_WORKERS"));
-        let shutdown_timeout = loader.field::<SignedDuration>(FieldSpec::new("APP_SHUTDOWN_TIMEOUT").default("20s"));
-        let key = loader.field::<Option<AppKey>>(FieldSpec::new("APP_KEY"));
-        let previous_keys = loader.field::<Vec<AppKey>>(FieldSpec::new("APP_PREVIOUS_KEYS").default(""));
-        let url = url.filter(|url| {
-            let absolute = url.scheme().is_some() && url.authority().is_some();
-            if !absolute {
-                loader.invalid("APP_URL", "expected an absolute URL such as `https://example.com`");
-            }
-            absolute
-        });
-        Some(Self {
-            name: name?,
-            env: env?,
-            debug: debug?,
-            url: url?,
-            base_path: base_path?.unwrap_or_else(default_base_path),
-            workers: workers?,
-            shutdown_timeout: shutdown_timeout?,
-            key: key?,
-            previous_keys: previous_keys?,
-        })
+/// Reads `APP_URL`, which must be absolute.
+fn load_url(loader: &mut Loader<'_>) -> Option<Uri> {
+    let url = loader.field::<Uri>(FieldSpec::new("APP_URL").default("http://localhost:8000"))?;
+    if url.scheme().is_some() && url.authority().is_some() {
+        Some(url)
+    } else {
+        loader.invalid("APP_URL", "expected an absolute URL such as `https://example.com`");
+        None
     }
+}
+
+/// Reads `APP_BASE_PATH`, or the working directory when it is unset.
+fn load_base_path(loader: &mut Loader<'_>) -> Option<PathBuf> {
+    let base_path = loader.field::<Option<PathBuf>>(FieldSpec::new("APP_BASE_PATH"))?;
+    Some(base_path.unwrap_or_else(default_base_path))
 }
 
 /// An application encryption key: 32 bytes, written as `base64:` and their

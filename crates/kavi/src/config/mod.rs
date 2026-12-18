@@ -71,11 +71,53 @@ pub use value::{FromEnv, ValueError};
 
 /// A group of related settings loaded from environment variables.
 ///
-/// Derive it with `#[derive(Section)]`. Each field takes
-/// `#[env("VARIABLE")]`, optionally with `default = "text"` used when the
-/// variable is unset, and `separator = ";"` for `Vec` fields, which split on
-/// `,` otherwise. The default text is parsed exactly like the variable would
-/// be. `#[section(crate = "framework_alias")]` supports a renamed Kavi crate.
+/// Derive it with `#[derive(Section)]`. Each field says where its value
+/// comes from:
+///
+/// - `#[env("VARIABLE")]` reads a variable. Add more names, as in
+///   `#[env("DB_URL", "DATABASE_URL")]`, to read the first one that is set.
+///   Add `default = "text"` for when none is set, parsed exactly like the
+///   variable would be, and `separator = ";"` to split a `Vec` field on
+///   something other than `,`. A field without a default that isn't an
+///   `Option` must be set.
+/// - `#[section(default = expr)]` gives a field no variable sets its value
+///   from a Rust expression, and `#[section(default)]` from
+///   `Default::default()`.
+/// - `#[section(with = function)]` loads a field with a
+///   `fn(&mut Loader<'_>) -> Option<T>`, for a value computed from several
+///   variables or from a section loaded earlier. Returning `None` without
+///   recording a problem reports the field as not loaded.
+///
+/// `#[section(crate = "framework_alias")]` on the struct supports a renamed
+/// Kavi crate.
+///
+/// ```rust
+/// use kavi::config::{AppConfig, Config, Environment, FieldSpec, Loader, Section, Sections};
+///
+/// #[derive(Section)]
+/// struct MailConfig {
+///     #[env("MAIL_URL", "SMTP_URL", default = "smtp://localhost")]
+///     url: String,
+///     #[section(with = load_from)]
+///     from: String,
+///     #[section(default = 3)]
+///     retries: u8,
+/// }
+///
+/// fn load_from(loader: &mut Loader<'_>) -> Option<String> {
+///     let from = loader.field::<Option<String>>(FieldSpec::new("MAIL_FROM"))?;
+///     let app = loader.section::<AppConfig>()?;
+///     Some(from.unwrap_or_else(|| format!("{} <hello@example.com>", app.name)))
+/// }
+///
+/// let mut sections = Sections::new();
+/// sections.add::<AppConfig>().add::<MailConfig>();
+/// let environment = Environment::empty().set("APP_NAME", "Shop").set("SMTP_URL", "smtp://mail");
+/// let config = Config::load(&sections, &environment)?;
+/// let mail = config.get::<MailConfig>().unwrap();
+/// assert_eq!((mail.url.as_str(), mail.from.as_str(), mail.retries), ("smtp://mail", "Shop <hello@example.com>", 3));
+/// # Ok::<(), kavi::config::ConfigError>(())
+/// ```
 ///
 /// A section is loaded once per process and shared by every worker, so it
 /// must be `Send + Sync`.
@@ -91,6 +133,11 @@ pub trait Section: Send + Sync + Sized + 'static {
 ///
 /// Providers declare theirs in `Provider::config`. Declaring a section more
 /// than once is harmless.
+///
+/// Sections load in the order they are first declared, each one followed by
+/// its amendments. A section's loader can read the sections declared before
+/// it with [`Loader::section`]; the framework's sections, such as
+/// [`AppConfig`], are always declared first.
 #[derive(Default)]
 pub struct Sections {
     declared: Vec<Declared>,
@@ -98,11 +145,18 @@ pub struct Sections {
 
 struct Declared {
     type_id: TypeId,
-    load: Box<LoadFn>,
+    name: &'static str,
+    /// `None` when the section is only amended, which is a startup problem.
+    load: Option<Box<LoadFn>>,
+    amends: Vec<Box<AmendFn>>,
+    finish: fn(&'static str, Box<dyn Any + Send + Sync>) -> Loaded,
 }
 
 /// Loads one declared section, recording its problems.
-type LoadFn = dyn Fn(&Environment, &mut Vec<Problem>) -> Option<Loaded>;
+type LoadFn = dyn Fn(&mut Loader<'_>) -> Option<Box<dyn Any + Send + Sync>>;
+
+/// Changes one loaded section, recording its problems.
+type AmendFn = dyn Fn(&mut (dyn Any + Send + Sync), &mut Loader<'_>);
 
 /// One loaded section, shared by every worker.
 struct Loaded {
@@ -123,12 +177,9 @@ impl Sections {
     ///
     /// Declaring a section that is already declared keeps the first declaration.
     pub fn add<T: Section>(&mut self) -> &mut Self {
-        let type_id = TypeId::of::<T>();
-        if self.declared.iter().all(|declared| declared.type_id != type_id) {
-            self.declared.push(Declared {
-                type_id,
-                load: Box::new(load::<T>),
-            });
+        let declared = self.entry::<T>();
+        if declared.load.is_none() {
+            declared.load = Some(Box::new(|loader| boxed(T::load(loader))));
         }
         self
     }
@@ -140,8 +191,12 @@ impl Sections {
     /// and record problems with [`Loader::invalid`]; returning `None` without a
     /// recorded problem reports the section as invalid. `T` doesn't implement
     /// [`Section`], but it is injected and looked up like one. A later
-    /// computation of the same type replaces an earlier declaration, so the
-    /// application can replace a provider's section.
+    /// computation of the same type replaces an earlier declaration and every
+    /// amendment declared before it, so the application can replace a
+    /// provider's section.
+    ///
+    /// To change a few fields of a section and keep the rest, use
+    /// [`Self::amend`] instead.
     ///
     /// ```rust
     /// use kavi::config::{Config, Environment, FieldSpec, Sections};
@@ -164,38 +219,84 @@ impl Sections {
         T: Send + Sync + 'static,
         F: Fn(&mut Loader<'_>) -> Option<T> + 'static,
     {
-        let type_id = TypeId::of::<T>();
-        let load = Box::new(move |environment: &Environment, problems: &mut Vec<Problem>| {
-            let name = type_name::<T>();
-            let before = problems.len();
-            let value = build(&mut Loader::new(environment, name, problems));
-            if value.is_none() && problems.len() == before {
-                problems.push(Problem {
-                    section: name,
-                    variable: None,
-                    kind: ProblemKind::Invalid(ValueError::new("the section couldn't be built")),
-                });
+        let declared = self.entry::<T>();
+        declared.amends.clear();
+        declared.load = Some(Box::new(move |loader| {
+            let before = loader.recorded();
+            let value = build(loader);
+            if value.is_none() && loader.recorded() == before {
+                loader.whole_section_invalid("the section couldn't be built");
             }
-            Some(loaded(name, value?))
-        });
-        match self.declared.iter_mut().find(|declared| declared.type_id == type_id) {
-            Some(declared) => declared.load = load,
-            None => self.declared.push(Declared { type_id, load }),
-        }
+            boxed(value)
+        }));
         self
+    }
+
+    /// Changes section `T` after it loads, keeping the fields `change` doesn't set.
+    ///
+    /// `change` runs right after `T`'s loader, in the same pass, with the
+    /// [`Loader`] for reading variables and recording problems. Amendments run
+    /// in the order they are declared, and are skipped when `T` fails to load.
+    /// `T` must be declared, by the framework, a provider, or the application;
+    /// amending a section nothing declares stops startup. A later
+    /// [`Self::compute`] of `T` replaces the amendments declared before it.
+    ///
+    /// ```rust
+    /// use kavi::config::{Config, Environment, Section, Sections};
+    ///
+    /// #[derive(Section)]
+    /// struct MailConfig {
+    ///     #[env("MAIL_HOST", default = "localhost")]
+    ///     host: String,
+    ///     #[env("MAIL_PORT", default = "25")]
+    ///     port: u16,
+    /// }
+    ///
+    /// let mut sections = Sections::new();
+    /// sections.add::<MailConfig>();
+    /// sections.amend::<MailConfig>(|mail, _loader| mail.port = 2525);
+    /// let config = Config::load(&sections, &Environment::empty())?;
+    /// let mail = config.get::<MailConfig>().unwrap();
+    /// assert_eq!((mail.host.as_str(), mail.port), ("localhost", 2525));
+    /// # Ok::<(), kavi::config::ConfigError>(())
+    /// ```
+    pub fn amend<T: Send + Sync + 'static>(&mut self, change: impl Fn(&mut T, &mut Loader<'_>) + 'static) -> &mut Self {
+        self.entry::<T>().amends.push(Box::new(move |section, loader| {
+            if let Some(section) = section.downcast_mut::<T>() {
+                change(section, loader);
+            }
+        }));
+        self
+    }
+
+    /// Returns the declaration of `T`, adding an empty one at the end when there is none.
+    fn entry<T: Send + Sync + 'static>(&mut self) -> &mut Declared {
+        let type_id = TypeId::of::<T>();
+        let index = match self.declared.iter().position(|declared| declared.type_id == type_id) {
+            Some(index) => index,
+            None => {
+                self.declared.push(Declared {
+                    type_id,
+                    name: type_name::<T>(),
+                    load: None,
+                    amends: Vec::new(),
+                    finish: finish::<T>,
+                });
+                self.declared.len() - 1
+            }
+        };
+        &mut self.declared[index]
     }
 }
 
-fn load<T: Section>(environment: &Environment, problems: &mut Vec<Problem>) -> Option<Loaded> {
-    let name = type_name::<T>();
-    let section = T::load(&mut Loader::new(environment, name, problems))?;
-    Some(loaded(name, section))
+fn boxed<T: Send + Sync + 'static>(value: Option<T>) -> Option<Box<dyn Any + Send + Sync>> {
+    value.map(|value| Box::new(value) as Box<dyn Any + Send + Sync>)
 }
 
-fn loaded<T: Send + Sync + 'static>(name: &'static str, value: T) -> Loaded {
+fn finish<T: Send + Sync + 'static>(name: &'static str, value: Box<dyn Any + Send + Sync>) -> Loaded {
     Loaded {
         name,
-        value: Arc::new(value),
+        value: Arc::from(value),
         descriptor: descriptor::<T>,
     }
 }
@@ -226,10 +327,20 @@ impl Config {
         let mut problems = Vec::new();
         let mut config = Self::default();
         for declared in &sections.declared {
-            if let Some(section) = (declared.load)(environment, &mut problems) {
-                config.index.insert(declared.type_id, config.sections.len());
-                config.sections.push(section);
+            let mut loader = Loader::new(environment, &config, declared.name, &mut problems);
+            let Some(load) = &declared.load else {
+                loader.whole_section_invalid("it is amended, but nothing declares it");
+                continue;
+            };
+            let Some(mut value) = load(&mut loader) else {
+                continue;
+            };
+            for amend in &declared.amends {
+                amend(value.as_mut(), &mut loader);
             }
+            let section = (declared.finish)(declared.name, value);
+            config.index.insert(declared.type_id, config.sections.len());
+            config.sections.push(section);
         }
         if problems.is_empty() {
             Ok(config)
@@ -284,6 +395,25 @@ impl fmt::Debug for Config {
     }
 }
 
+/// Support for `#[derive(Section)]`, reached through `kavi::__private::config`.
+pub(crate) mod generated {
+    use super::Loader;
+
+    /// Loads a `#[section(with = ..)]` field, reporting a `None` that recorded no problem.
+    pub fn with<T>(
+        loader: &mut Loader<'_>,
+        field: &'static str,
+        load: impl FnOnce(&mut Loader<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let before = loader.recorded();
+        let value = load(loader);
+        if value.is_none() && loader.recorded() == before {
+            loader.whole_section_invalid(format!("`{field}` couldn't be loaded"));
+        }
+        value
+    }
+}
+
 /// A section read through [`crate::config()`] that wasn't declared.
 #[derive(Debug, thiserror::Error)]
 #[error("the config section `{section}` wasn't declared")]
@@ -327,6 +457,8 @@ impl std::error::Error for ConfigError {}
 pub struct Problem {
     section: &'static str,
     variable: Option<Cow<'static, str>>,
+    /// The variables tried after [`Self::variable`] for a missing value.
+    fallbacks: Vec<Cow<'static, str>>,
     kind: ProblemKind,
 }
 
@@ -356,6 +488,7 @@ impl fmt::Display for Problem {
         let Self {
             section,
             variable,
+            fallbacks,
             kind,
         } = self;
         let Some(variable) = variable else {
@@ -367,7 +500,17 @@ impl fmt::Display for Problem {
             };
         };
         match kind {
-            ProblemKind::Missing => write!(formatter, "`{variable}` is not set (needed by `{section}`)"),
+            ProblemKind::Missing if fallbacks.is_empty() => {
+                write!(formatter, "`{variable}` is not set (needed by `{section}`)")
+            }
+            ProblemKind::Missing => {
+                write!(formatter, "`{variable}` (or ")?;
+                for (index, fallback) in fallbacks.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { " or " };
+                    write!(formatter, "{separator}`{fallback}`")?;
+                }
+                write!(formatter, ") is not set (needed by `{section}`)")
+            }
             ProblemKind::Invalid(reason) => write!(formatter, "`{variable}` is invalid: {reason} (in `{section}`)"),
             ProblemKind::InvalidDefault(reason) => {
                 write!(

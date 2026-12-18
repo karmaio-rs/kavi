@@ -166,9 +166,9 @@ impl LogLevel {
         if normalized.is_empty() {
             return Err(ValueError::expected("a level such as `info` or `warn,app=debug`"));
         }
-        EnvFilter::builder().parse(&normalized).map_err(|error| {
-            ValueError::new(format!("expected a level such as `info` or `warn,app=debug` ({error})"))
-        })?;
+        EnvFilter::builder()
+            .parse(&normalized)
+            .map_err(|_| ValueError::expected("a level such as `info` or `warn,app=debug`"))?;
         Ok(Self(normalized))
     }
 

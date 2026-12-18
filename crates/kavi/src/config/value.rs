@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    error::Error as StdError,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::{
@@ -51,9 +50,10 @@ pub trait FromEnv: Sized {
 
 /// Why a variable's text isn't a valid value.
 ///
-/// It describes the expected form or the parser's reason, never the rejected
-/// text. Any standard error converts into it, so `?` works on `FromStr`
-/// failures.
+/// It describes the expected form, never the rejected text, because the text
+/// may be a secret. Nothing converts into it implicitly: many parsers' errors
+/// quote their input, so passing one along takes an explicit
+/// `ValueError::new(error.to_string())` after checking that it doesn't.
 #[derive(Clone, Debug)]
 pub struct ValueError {
     reason: Cow<'static, str>,
@@ -77,12 +77,6 @@ impl ValueError {
 impl fmt::Display for ValueError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.reason)
-    }
-}
-
-impl<E: StdError> From<E> for ValueError {
-    fn from(error: E) -> Self {
-        Self::new(error.to_string())
     }
 }
 

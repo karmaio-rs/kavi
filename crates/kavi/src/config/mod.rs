@@ -49,12 +49,16 @@ mod value;
 
 use std::{
     any::{Any, TypeId, type_name},
+    borrow::Cow,
     collections::HashMap,
     fmt,
     sync::Arc,
 };
 
-use crate::service::Descriptor;
+use crate::{
+    Error,
+    service::{Descriptor, ServiceRef},
+};
 
 pub(crate) use app::default_base_path;
 pub use app::{AppConfig, AppEnvironment, AppKey, paths};
@@ -168,7 +172,7 @@ impl Sections {
             if value.is_none() && problems.len() == before {
                 problems.push(Problem {
                     section: name,
-                    variable: "",
+                    variable: None,
                     kind: ProblemKind::Invalid(ValueError::new("the section couldn't be built")),
                 });
             }
@@ -250,6 +254,15 @@ impl Config {
         self.index.contains_key(&TypeId::of::<T>())
     }
 
+    /// Returns the loaded section `T` as a service handle, for [`crate::config()`].
+    pub(crate) fn section_ref<T: Send + Sync + 'static>(&self) -> Result<ServiceRef<T>, Error> {
+        self.shared::<T>().map(ServiceRef::shared).ok_or_else(|| {
+            Error::internal(Undeclared {
+                section: type_name::<T>(),
+            })
+        })
+    }
+
     fn section<T: Send + Sync + 'static>(&self) -> Option<&Loaded> {
         self.index.get(&TypeId::of::<T>()).map(|&index| &self.sections[index])
     }
@@ -269,6 +282,13 @@ impl fmt::Debug for Config {
             .entries(self.sections.iter().map(|section| section.name))
             .finish()
     }
+}
+
+/// A section read through [`crate::config()`] that wasn't declared.
+#[derive(Debug, thiserror::Error)]
+#[error("the config section `{section}` wasn't declared")]
+struct Undeclared {
+    section: &'static str,
 }
 
 /// Every problem found while loading configuration.
@@ -306,7 +326,7 @@ impl std::error::Error for ConfigError {}
 #[derive(Clone, Debug)]
 pub struct Problem {
     section: &'static str,
-    variable: &'static str,
+    variable: Option<Cow<'static, str>>,
     kind: ProblemKind,
 }
 
@@ -317,10 +337,11 @@ impl Problem {
         self.section
     }
 
-    /// Returns the environment variable.
+    /// Returns the environment variable, or `None` when the problem is with
+    /// the whole section, such as a computed section that couldn't be built.
     #[inline]
-    pub fn variable(&self) -> &'static str {
-        self.variable
+    pub fn variable(&self) -> Option<&str> {
+        self.variable.as_deref()
     }
 
     /// Returns what is wrong with the variable.
@@ -337,14 +358,14 @@ impl fmt::Display for Problem {
             variable,
             kind,
         } = self;
-        if variable.is_empty() {
+        let Some(variable) = variable else {
             return match kind {
                 ProblemKind::Invalid(reason) | ProblemKind::InvalidDefault(reason) => {
                     write!(formatter, "`{section}` is invalid: {reason}")
                 }
                 ProblemKind::Missing => write!(formatter, "`{section}` is missing"),
             };
-        }
+        };
         match kind {
             ProblemKind::Missing => write!(formatter, "`{variable}` is not set (needed by `{section}`)"),
             ProblemKind::Invalid(reason) => write!(formatter, "`{variable}` is invalid: {reason} (in `{section}`)"),
@@ -360,6 +381,7 @@ impl fmt::Display for Problem {
 
 /// What is wrong with one variable.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ProblemKind {
     /// The variable is unset, and the field has no default.
     Missing,

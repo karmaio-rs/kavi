@@ -1,12 +1,14 @@
 //! Loading one section field; used by `#[derive(Section)]`.
 
+use std::borrow::Cow;
+
 use super::{Environment, FromEnv, Problem, ProblemKind, Secret, ValueError, environment::Lookup};
 
 /// How one field is read: its variable, default, and list separator.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FieldSpec {
     /// The environment variable.
-    pub variable: &'static str,
+    pub variable: Cow<'static, str>,
     /// The text used when the variable is unset.
     pub default: Option<&'static str>,
     /// The separator for list fields; `,` when not given.
@@ -18,7 +20,17 @@ impl FieldSpec {
     #[inline]
     pub const fn new(variable: &'static str) -> Self {
         Self {
-            variable,
+            variable: Cow::Borrowed(variable),
+            default: None,
+            separator: None,
+        }
+    }
+
+    /// Reads a variable whose name is built at runtime, such as one per named connection.
+    #[inline]
+    pub fn named(variable: impl Into<String>) -> Self {
+        Self {
+            variable: Cow::Owned(variable.into()),
             default: None,
             separator: None,
         }
@@ -33,9 +45,13 @@ impl FieldSpec {
     }
 
     /// Splits list fields on `separator` instead of `,`.
+    ///
+    /// # Panics
+    /// Panics when `separator` is empty.
     #[inline]
     #[must_use]
     pub const fn separator(mut self, separator: &'static str) -> Self {
+        assert!(!separator.is_empty(), "a list separator cannot be empty");
         self.separator = Some(separator);
         self
     }
@@ -53,8 +69,9 @@ pub enum Source<'a> {
 
 /// A type a section field can have.
 ///
-/// Implemented for every [`FromEnv`] type, and for `Option`, `Vec`, and
-/// [`Secret`] around them.
+/// Implemented for every [`FromEnv`] type and a `Vec` of one, and for
+/// `Option` and [`Secret`] around any field type, such as
+/// `Option<Secret<String>>` or `Option<Vec<u16>>`.
 pub trait Field: Sized {
     /// Builds the field's value from its source.
     ///
@@ -69,13 +86,14 @@ impl<T: FromEnv> Field for T {
     }
 }
 
-/// An unset variable, or one set to the empty string, is `None`.
-impl<T: FromEnv> Field for Option<T> {
-    fn load(source: Source<'_>, _: &FieldSpec) -> Result<Self, ProblemKind> {
+/// An unset variable, or one set to blank text, is `None`. Any other value is
+/// loaded as `T`.
+impl<T: Field> Field for Option<T> {
+    fn load(source: Source<'_>, spec: &FieldSpec) -> Result<Self, ProblemKind> {
         match source {
             Source::Missing => Ok(None),
             Source::Variable(text) | Source::Default(text) if text.trim().is_empty() => Ok(None),
-            source => parse(source, T::from_env).map(Some),
+            source => T::load(source, spec).map(Some),
         }
     }
 }
@@ -133,18 +151,21 @@ impl<'a> Loader<'a> {
 
     /// Loads one field, recording its problem and returning `None` when it fails.
     pub fn field<T: Field>(&mut self, spec: FieldSpec) -> Option<T> {
-        let source = match self.environment.lookup(spec.variable) {
+        let environment = self.environment;
+        let source = match environment.lookup(&spec.variable) {
             Lookup::Text(text) => Source::Variable(text),
             Lookup::NotUnicode => {
                 self.record(
-                    &spec,
+                    spec.variable,
                     ProblemKind::Invalid(ValueError::new("the value isn't valid UTF-8")),
                 );
                 return None;
             }
             Lookup::Missing => spec.default.map_or(Source::Missing, Source::Default),
         };
-        T::load(source, &spec).map_err(|kind| self.record(&spec, kind)).ok()
+        T::load(source, &spec)
+            .map_err(|kind| self.record(spec.variable, kind))
+            .ok()
     }
 
     /// Returns the environment sections are loaded from.
@@ -154,27 +175,19 @@ impl<'a> Loader<'a> {
     }
 
     /// Records that `variable` is invalid, for a computed section's own checks.
-    pub fn invalid(&mut self, variable: &'static str, reason: impl Into<std::borrow::Cow<'static, str>>) {
-        self.problems.push(Problem {
-            section: self.section,
-            variable,
-            kind: ProblemKind::Invalid(ValueError::new(reason)),
-        });
+    pub fn invalid(&mut self, variable: impl Into<Cow<'static, str>>, reason: impl Into<Cow<'static, str>>) {
+        self.record(variable.into(), ProblemKind::Invalid(ValueError::new(reason)));
     }
 
     /// Records that `variable` is required but unset, for a computed section's own checks.
-    pub fn missing(&mut self, variable: &'static str) {
-        self.problems.push(Problem {
-            section: self.section,
-            variable,
-            kind: ProblemKind::Missing,
-        });
+    pub fn missing(&mut self, variable: impl Into<Cow<'static, str>>) {
+        self.record(variable.into(), ProblemKind::Missing);
     }
 
-    fn record(&mut self, spec: &FieldSpec, kind: ProblemKind) {
+    fn record(&mut self, variable: Cow<'static, str>, kind: ProblemKind) {
         self.problems.push(Problem {
             section: self.section,
-            variable: spec.variable,
+            variable: Some(variable),
             kind,
         });
     }

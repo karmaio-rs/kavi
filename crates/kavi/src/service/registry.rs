@@ -345,6 +345,7 @@ impl Services {
     ///
     /// # Errors
     /// Returns an error when nothing registers `T`, or when it isn't built.
+    #[cfg(feature = "views")]
     pub(crate) fn built<T: ?Sized + 'static>(&self) -> Result<ServiceRef<T>, Error> {
         let key = self.key_of::<T>()?;
         let binding = self.table.keys[key].binding;
@@ -525,6 +526,7 @@ struct Mismatch {
 }
 
 /// A service read synchronously before it was built.
+#[cfg(feature = "views")]
 #[derive(Debug, thiserror::Error)]
 #[error("`{service}` hasn't been built yet")]
 struct NotBuilt {

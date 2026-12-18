@@ -102,11 +102,15 @@ pub use kavi_macros::embed;
 /// }
 /// ```
 ///
+/// It returns the section as loaded at startup, so it always agrees with the
+/// [`config::Config`] that configuration hooks receive. A swap of the
+/// section's type changes what is injected, not what this returns.
+///
 /// # Errors
 /// Returns an error outside every unit of work, or when section `T` wasn't
 /// declared.
 pub fn config<T: Send + Sync + 'static>() -> std::result::Result<service::ServiceRef<T>, Error> {
-    context::current()?.app().services.built::<T>()
+    context::current()?.app().services.config().section_ref::<T>()
 }
 
 /// Resolves a registered service through the current unit of work.

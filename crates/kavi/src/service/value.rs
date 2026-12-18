@@ -283,6 +283,11 @@ impl<T: ?Sized + fmt::Debug + 'static> fmt::Debug for Resolved<'_, T> {
 pub struct ServiceRef<T: ?Sized + 'static>(Rc<Value<T>>);
 
 impl<T: ?Sized + 'static> ServiceRef<T> {
+    /// Wraps a value shared by every worker, such as a loaded config section.
+    pub(crate) fn shared(value: Arc<T>) -> Self {
+        Self(Rc::new(Value::Shared(value)))
+    }
+
     /// Recovers a typed handle from an exposure of key `T`.
     pub(crate) fn from_exposure(value: &Rc<dyn Any>) -> Option<Self> {
         Rc::clone(value).downcast::<Value<T>>().ok().map(Self)

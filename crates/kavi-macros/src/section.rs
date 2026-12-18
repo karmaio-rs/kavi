@@ -1,8 +1,8 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{
-    Attribute, Data, DeriveInput, Fields, Index, LitStr, Member, Token, parse::ParseStream, parse_quote,
-    spanned::Spanned,
+    Attribute, Data, DeriveInput, Fields, GenericArgument, Index, LitStr, Member, PathArguments, Token, Type,
+    parse::ParseStream, parse_quote, spanned::Spanned,
 };
 
 use crate::attributes;
@@ -30,15 +30,21 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             default,
             separator,
         } = spec;
-        let default = option(default);
-        let separator = option(separator);
+        if let Some(separator) = &separator
+            && !is_list(ty)
+        {
+            return Err(syn::Error::new_spanned(
+                separator,
+                "`separator` only applies to a `Vec` field, or a `Vec` inside `Option` or `Secret`",
+            ));
+        }
+        let default = default.map(|default| quote!(.default(#default)));
+        let separator = separator.map(|separator| quote!(.separator(#separator)));
         loads.push(quote_spanned! {ty.span()=>
             #(#configuration)*
-            let #local = #loader.field::<#ty>(#path::config::FieldSpec {
-                variable: #variable,
-                default: #default,
-                separator: #separator,
-            });
+            let #local = #loader.field::<#ty>(
+                #path::config::FieldSpec::new(#variable) #default #separator
+            );
         });
         initializers.push(quote! {
             #(#configuration)*
@@ -61,11 +67,24 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-fn option(value: Option<LitStr>) -> TokenStream {
-    match value {
-        Some(value) => quote!(::core::option::Option::Some(#value)),
-        None => quote!(::core::option::Option::None),
+/// Returns whether `ty` is a `Vec`, or a `Vec` inside `Option` or `Secret`, judged by name.
+fn is_list(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    let Some(last) = path.path.segments.last() else {
+        return false;
+    };
+    if last.ident == "Vec" {
+        return true;
     }
+    if last.ident != "Option" && last.ident != "Secret" {
+        return false;
+    }
+    let PathArguments::AngleBracketed(arguments) = &last.arguments else {
+        return false;
+    };
+    matches!(arguments.args.first(), Some(GenericArgument::Type(inner)) if is_list(inner))
 }
 
 fn crate_path(attrs: &[Attribute]) -> syn::Result<syn::Path> {

@@ -38,7 +38,8 @@
 //! | `#[kavi::service::scoped]` | Once per unit of work, on first use. May take `&Request` first. | All of the above and other scoped services |
 //!
 //! Register factories with [`Registrar::add`], already-built values with
-//! [`Registrar::instance`], and fakes with [`Registrar::swap`].
+//! [`Registrar::instance`], and fakes with [`Registrar::swap`], or with
+//! [`Registrar::swap_shared`] for a fake that shared services depend on.
 //!
 //! A singleton outlives every request, so its factory never runs in one:
 //! whether it is built at startup or, when lazy, on first use, it runs in a

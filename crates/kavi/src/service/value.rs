@@ -56,8 +56,9 @@ impl Keys {
         Self(vec![Requirement::of::<T>(), Requirement::of::<Rc<T>>()])
     }
 
-    /// Exposes `T` and `Arc<T>` for a value shared by every worker.
-    pub fn shared<T: Send + Sync + 'static>() -> Self {
+    /// Exposes `T` and `Arc<T>` for a value shared by every worker, or a
+    /// worker's replacement of one.
+    pub fn shared<T: 'static>() -> Self {
         Self(vec![Requirement::of::<T>(), Requirement::of::<Arc<T>>()])
     }
 
@@ -78,6 +79,16 @@ impl Keys {
     /// Exposes only the contract `K` and `Rc<K>`, for a replacement of that contract.
     pub(crate) fn contract<K: ?Sized + 'static>() -> Self {
         Self(vec![Requirement::of::<K>(), Requirement::of::<Rc<K>>()])
+    }
+
+    /// Exposes only the contract `K` and `Arc<K>`, for a replacement of a shared contract.
+    pub(crate) fn shared_contract_only<K: ?Sized + 'static>() -> Self {
+        Self(vec![Requirement::of::<K>(), Requirement::of::<Arc<K>>()])
+    }
+
+    /// Returns the binding's own type.
+    pub(crate) fn primary(&self) -> Requirement {
+        self.0[0]
     }
 
     /// Returns the keys that belong to the binding's own type: it and its handle.
@@ -109,7 +120,7 @@ impl Exposed {
     }
 
     /// Exposes `value` as `T` and `Arc<T>`.
-    pub fn shared<T: Send + Sync + 'static>(value: Arc<T>) -> Self {
+    pub fn shared<T: 'static>(value: Arc<T>) -> Self {
         Self {
             values: vec![
                 (TypeId::of::<T>(), erase(Value::Shared(Arc::clone(&value)))),

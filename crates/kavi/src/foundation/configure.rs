@@ -424,6 +424,31 @@ impl Configuration {
         self
     }
 
+    /// Replaces the binding for `T` with one value shared by every worker.
+    ///
+    /// Use it for a shared service, an instance, or a config section that a
+    /// shared service depends on: `.swap_shared(StripeConfig::test())`.
+    #[track_caller]
+    pub fn swap_shared<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        let location = Location::caller();
+        self.swaps.push(Box::new(move |services| {
+            services.swap_shared_at::<T>(value, location);
+        }));
+        self
+    }
+
+    /// Replaces whatever implements the contract `K` with one value shared by every worker.
+    ///
+    /// `.swap_shared_as::<dyn Geocoder>(Arc::new(FakeGeocoder))`.
+    #[track_caller]
+    pub fn swap_shared_as<K: ?Sized + Send + Sync + 'static>(mut self, value: Arc<K>) -> Self {
+        let location = Location::caller();
+        self.swaps.push(Box::new(move |services| {
+            services.swap_shared_as_at::<K>(value, location);
+        }));
+        self
+    }
+
     /// Prepares the application once per process.
     ///
     /// In order: the process environment is read, with the `.env` file in the

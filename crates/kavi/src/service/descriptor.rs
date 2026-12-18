@@ -32,7 +32,15 @@ pub struct Descriptor {
     /// Whether the factory takes the request, which only scoped factories may.
     pub(crate) request: bool,
     pub(crate) build: Build,
+    /// Whether this registration is a test replacement.
+    pub(crate) swapped: bool,
+    /// For a per-worker replacement: how to expose it through `Arc` handles
+    /// instead, when the binding it replaces was shared by every worker.
+    pub(crate) retarget: Option<Retarget>,
 }
+
+/// Rebuilds a per-worker replacement's keys and builder around `Arc` handles.
+pub(crate) type Retarget = Box<dyn FnOnce() -> (Keys, Build) + Send + Sync>;
 
 /// How a binding's value comes to exist.
 pub(crate) enum Build {
@@ -83,6 +91,8 @@ impl Descriptor {
             dependencies: Some(dependencies),
             request: false,
             build: Build::Local(Arc::new(build)),
+            swapped: false,
+            retarget: None,
         }
     }
 
@@ -102,6 +112,8 @@ impl Descriptor {
             dependencies: Some(dependencies),
             request,
             build: Build::Local(Arc::new(build)),
+            swapped: false,
+            retarget: None,
         }
     }
 
@@ -115,6 +127,8 @@ impl Descriptor {
             dependencies: Some(dependencies),
             request: false,
             build: Build::Shared(Arc::new(build)),
+            swapped: false,
+            retarget: None,
         }
     }
 
@@ -128,6 +142,8 @@ impl Descriptor {
             dependencies: Some(&[]),
             request: false,
             build: Build::Ready(SharedHolder::plain(value)),
+            swapped: false,
+            retarget: None,
         }
     }
 
@@ -147,6 +163,8 @@ impl Descriptor {
                 build,
                 output: PhantomData::<fn() -> T>,
             })),
+            swapped: false,
+            retarget: None,
         }
     }
 
@@ -166,11 +184,19 @@ impl Descriptor {
                 build,
                 output: PhantomData::<fn() -> T>,
             })),
+            swapped: false,
+            retarget: None,
         }
     }
 
     /// Describes a replacement for `T`, built on each worker by calling `make`.
+    ///
+    /// It is exposed through `Rc<T>`, or through `Arc<T>` when the binding it
+    /// replaces was shared by every worker, so `#[dependency(clone)]`
+    /// parameters keep resolving.
     pub(crate) fn swap<T: 'static>(make: impl Fn() -> T + Send + Sync + 'static) -> Self {
+        let make = Arc::new(make);
+        let shared = Arc::clone(&make);
         Self {
             name: std::any::type_name::<T>(),
             lifetime: Lifetime::Singleton,
@@ -181,11 +207,23 @@ impl Descriptor {
             build: Build::Local(Arc::new(Swap(move || {
                 Built::local(Rc::new(make()), |_, exposed| exposed, None)
             }))),
+            swapped: true,
+            retarget: Some(Box::new(move || {
+                let build = Build::Local(Arc::new(Swap(move || {
+                    Built::exposed(Exposed::shared(Arc::new(shared())))
+                })));
+                (Keys::shared::<T>(), build)
+            })),
         }
     }
 
     /// Describes a replacement for the contract `K`, built on each worker by calling `make`.
+    ///
+    /// It is exposed through `Rc<K>`, or through `Arc<K>` when the binding
+    /// that implemented `K` was shared by every worker.
     pub(crate) fn swap_as<K: ?Sized + 'static>(make: impl Fn() -> Box<K> + Send + Sync + 'static) -> Self {
+        let make = Arc::new(make);
+        let shared = Arc::clone(&make);
         Self {
             name: std::any::type_name::<K>(),
             lifetime: Lifetime::Singleton,
@@ -196,7 +234,50 @@ impl Descriptor {
             build: Build::Local(Arc::new(Swap(move || {
                 Built::exposed(Exposed::default().local_contract::<K>(Rc::from(make())))
             }))),
+            swapped: true,
+            retarget: Some(Box::new(move || {
+                let build = Build::Local(Arc::new(Swap(move || {
+                    Built::exposed(Exposed::default().shared_contract::<K>(Arc::from(shared())))
+                })));
+                (Keys::shared_contract_only::<K>(), build)
+            })),
         }
+    }
+
+    /// Describes a replacement for `T` shared by every worker, which shared services may depend on.
+    pub(crate) fn swap_shared<T: Send + Sync + 'static>(value: T) -> Self {
+        Self {
+            swapped: true,
+            ..Self::instance(std::any::type_name::<T>(), Arc::new(value))
+        }
+    }
+
+    /// Describes a replacement for the contract `K` shared by every worker.
+    pub(crate) fn swap_shared_as<K: ?Sized + Send + Sync + 'static>(value: Arc<K>) -> Self {
+        Self {
+            name: std::any::type_name::<K>(),
+            lifetime: Lifetime::Instance,
+            lazy: false,
+            keys: Keys::shared_contract_only::<K>(),
+            dependencies: Some(&[]),
+            request: false,
+            build: Build::Ready(Arc::new(SharedContract(value))),
+            swapped: true,
+            retarget: None,
+        }
+    }
+}
+
+/// A contract replacement shared by every worker.
+struct SharedContract<K: ?Sized + Send + Sync + 'static>(Arc<K>);
+
+impl<K: ?Sized + Send + Sync + 'static> SharedValue for SharedContract<K> {
+    fn expose(&self) -> Exposed {
+        Exposed::default().shared_contract::<K>(Arc::clone(&self.0))
+    }
+
+    fn shutdown(&self) -> Option<LocalFuture<'_, ()>> {
+        None
     }
 }
 

@@ -121,7 +121,10 @@ impl<'a> Registrar<'a> {
     /// Replaces the binding for `T` with a value `make` builds on each worker.
     ///
     /// Use it in tests to install a fake: `services.swap::<Stripe>(Stripe::fake)`.
-    /// The fake need not be `Send`, because each worker builds its own.
+    /// The fake need not be `Send`, because each worker builds its own. When
+    /// the replaced binding was shared by every worker, the fake is injected
+    /// through `Arc<T>` as the original was. Shared services can't depend on
+    /// a per-worker fake: swap their dependencies with [`Self::swap_shared`].
     #[track_caller]
     pub fn swap<T: 'static>(&mut self, make: impl Fn() -> T + Send + Sync + 'static) -> &mut Self {
         self.push(Descriptor::swap(make))
@@ -130,10 +133,28 @@ impl<'a> Registrar<'a> {
     /// Replaces whatever implements the contract `K` with a value `make` builds on each worker.
     ///
     /// `services.swap_as::<dyn Geocoder>(|| Box::new(FakeGeocoder))`. The
-    /// binding that implemented `K` keeps its other types.
+    /// binding that implemented `K` keeps its other types. As with
+    /// [`Self::swap`], the fake keeps the replaced contract's handle type.
     #[track_caller]
     pub fn swap_as<K: ?Sized + 'static>(&mut self, make: impl Fn() -> Box<K> + Send + Sync + 'static) -> &mut Self {
         self.push(Descriptor::swap_as(make))
+    }
+
+    /// Replaces the binding for `T` with one value shared by every worker.
+    ///
+    /// Use it for a shared service, an instance, or a config section that a
+    /// shared service depends on: `services.swap_shared(StripeConfig::test())`.
+    #[track_caller]
+    pub fn swap_shared<T: Send + Sync + 'static>(&mut self, value: T) -> &mut Self {
+        self.push(Descriptor::swap_shared(value))
+    }
+
+    /// Replaces whatever implements the contract `K` with one value shared by every worker.
+    ///
+    /// `services.swap_shared_as::<dyn Geocoder>(Arc::new(FakeGeocoder))`.
+    #[track_caller]
+    pub fn swap_shared_as<K: ?Sized + Send + Sync + 'static>(&mut self, value: Arc<K>) -> &mut Self {
+        self.push(Descriptor::swap_shared_as(value))
     }
 
     #[track_caller]
@@ -155,6 +176,22 @@ impl<'a> Registrar<'a> {
         location: &'static Location<'static>,
     ) -> &mut Self {
         self.push_at(Descriptor::swap_as(make), location)
+    }
+
+    pub(crate) fn swap_shared_at<T: Send + Sync + 'static>(
+        &mut self,
+        value: T,
+        location: &'static Location<'static>,
+    ) -> &mut Self {
+        self.push_at(Descriptor::swap_shared(value), location)
+    }
+
+    pub(crate) fn swap_shared_as_at<K: ?Sized + Send + Sync + 'static>(
+        &mut self,
+        value: Arc<K>,
+        location: &'static Location<'static>,
+    ) -> &mut Self {
+        self.push_at(Descriptor::swap_shared_as(value), location)
     }
 
     fn push_at(&mut self, descriptor: Descriptor, location: &'static Location<'static>) -> &mut Self {
@@ -185,6 +222,8 @@ pub(crate) struct Binding {
     pub(crate) lazy: bool,
     pub(crate) request: bool,
     pub(crate) declared: Option<&'static [Requirement]>,
+    /// Whether the binding is a test replacement.
+    pub(crate) swapped: bool,
     /// The key of each declared dependency, in parameter order.
     pub(crate) dependencies: Box<[usize]>,
     pub(crate) build: Build,
@@ -200,12 +239,27 @@ impl Table {
     ///
     /// # Errors
     /// Returns every missing dependency, captive dependency, and cycle together.
-    pub(crate) fn assemble(pending: Vec<Pending>) -> Result<Self, ServiceError> {
+    pub(crate) fn assemble(mut pending: Vec<Pending>) -> Result<Self, ServiceError> {
         // The latest registration exposing a type owns it. Taking another
         // binding's own type replaces that binding entirely.
         let mut owners: HashMap<TypeId, (usize, Requirement)> = HashMap::new();
         let mut removed = vec![false; pending.len()];
-        for (index, registration) in pending.iter().enumerate() {
+        for index in 0..pending.len() {
+            // A per-worker replacement of a binding shared by every worker
+            // keeps the `Arc` handles the original was injected through.
+            let primary = pending[index].descriptor.keys.primary().type_id();
+            let replaces_shared = owners.get(&primary).is_some_and(|&(owner, _)| {
+                matches!(
+                    pending[owner].descriptor.lifetime,
+                    Lifetime::Shared | Lifetime::Instance
+                )
+            });
+            if replaces_shared && let Some(retarget) = pending[index].descriptor.retarget.take() {
+                let (keys, build) = retarget();
+                pending[index].descriptor.keys = keys;
+                pending[index].descriptor.build = build;
+            }
+            let registration = &pending[index];
             for requirement in registration.descriptor.keys.iter() {
                 let Some(&(owner, _)) = owners.get(&requirement.type_id()) else {
                     continue;
@@ -241,6 +295,7 @@ impl Table {
                 lazy: descriptor.lazy,
                 request: descriptor.request,
                 declared: descriptor.dependencies,
+                swapped: descriptor.swapped,
                 dependencies: Box::default(),
                 build: descriptor.build,
             });
@@ -292,7 +347,15 @@ impl Table {
                     }),
                     Some(key) => {
                         let dependency = self.binding_of(key);
-                        if !binding.lifetime.may_depend_on(dependency.lifetime) {
+                        if dependency.swapped
+                            && binding.lifetime == Lifetime::Shared
+                            && dependency.lifetime == Lifetime::Singleton
+                        {
+                            problems.push(ServiceProblem::Swap {
+                                binding: describe(binding),
+                                dependency: requirement.type_name(),
+                            });
+                        } else if !binding.lifetime.may_depend_on(dependency.lifetime) {
                             problems.push(ServiceProblem::Lifetime {
                                 binding: describe(binding),
                                 lifetime: binding.lifetime,
@@ -428,6 +491,13 @@ pub enum ServiceProblem {
         /// The dependency's lifetime.
         dependency_lifetime: Lifetime,
     },
+    /// A shared factory depends on a replacement built on each worker.
+    Swap {
+        /// The factory and where it was registered.
+        binding: String,
+        /// The replaced type.
+        dependency: &'static str,
+    },
     /// A factory that isn't scoped takes the request.
     Request {
         /// The factory and where it was registered.
@@ -454,6 +524,10 @@ impl fmt::Display for ServiceProblem {
             } => write!(
                 formatter,
                 "{binding} is {lifetime} but needs `{dependency}`, which is {dependency_lifetime}; a service can only depend on services that live at least as long"
+            ),
+            Self::Swap { binding, dependency } => write!(
+                formatter,
+                "{binding} is shared (built once per process) but needs `{dependency}`, which was swapped with `swap`, so each worker builds its own; swap it with `swap_shared` or `swap_shared_as` instead"
             ),
             Self::Request { binding } => {
                 write!(formatter, "{binding} takes the request, which only scoped services can")

@@ -2,7 +2,7 @@ use std::{any::type_name, panic::Location};
 
 use serde::de::DeserializeOwned;
 
-use super::{Domain, Pattern, RouteInfo, RouteParams, params::Captures};
+use super::{Domain, Pattern, RouteInfo, RouteParams, ScopedBindings, params::Captures, pattern::Capture};
 use crate::{
     dispatch::Controller,
     http::{
@@ -12,17 +12,108 @@ use crate::{
     support::serde::{ErrorKind, Pairs, Scalar},
 };
 
-/// What recognition selected for one request: the route and its captures.
+/// What recognition selected for one request: a route or a fallback, and
+/// its captures.
 ///
 /// It is stored in the request's [`crate::context::Context`], which needs
 /// neither `Send` nor `Clone`, so nothing about the route is copied per
 /// request: the route's pattern and names stay in the shared table.
 #[derive(Debug)]
 pub(crate) struct Matched {
-    pub(super) route: usize,
+    pub(super) selected: Selected,
     /// The request target as recognized, kept when a capture borrows its path.
     pub(super) target: Option<Uri>,
+    /// The domain's captures, then the path's. A fallback's are those of its
+    /// group's domain and prefix.
     pub(super) params: Captures,
+}
+
+/// The catalog entry recognition selected.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Selected {
+    /// A route, by its index in the route catalog.
+    Route(usize),
+    /// A fallback, by its index among the fallbacks.
+    Fallback(usize),
+}
+
+/// The captures of the request's route or fallback, with their names.
+///
+/// Parameters and route-model binding read them; a fallback has no
+/// [`CurrentRoute`], but it has its group's captures.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Captured<'a> {
+    domain: &'a [Capture],
+    path: &'a [Capture],
+    scoped_bindings: ScopedBindings,
+    matched: &'a Matched,
+}
+
+impl<'a> Captured<'a> {
+    #[inline]
+    pub(super) fn new(
+        domain: Option<&'a Domain>,
+        pattern: &'a Pattern,
+        scoped_bindings: ScopedBindings,
+        matched: &'a Matched,
+    ) -> Self {
+        Self {
+            domain: domain.map_or(&[], |domain| &domain.captures),
+            path: &pattern.captures,
+            scoped_bindings,
+            matched,
+        }
+    }
+
+    /// Returns the decoded captures: the domain's, then the path's.
+    #[inline]
+    pub(crate) fn params(&self) -> RouteParams<'a> {
+        RouteParams::new(
+            self.matched.target.as_ref().map_or("", Uri::path),
+            self.domain,
+            self.path,
+            &self.matched.params,
+        )
+    }
+
+    /// Returns the model field each capture names, as `slug` in
+    /// `{post:slug}`, in the order of [`Self::params`].
+    pub(crate) fn fields(&self) -> impl Iterator<Item = Option<&'a str>> {
+        self.domain
+            .iter()
+            .chain(self.path)
+            .map(|capture| capture.field.as_deref())
+    }
+
+    /// Returns which nested model bindings are scoped to their parents.
+    #[inline]
+    pub(crate) fn scoped_bindings(&self) -> ScopedBindings {
+        self.scoped_bindings
+    }
+
+    /// Deserializes one capture by name, as [`CurrentRoute::param`] does.
+    pub(crate) fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
+        let value = self
+            .params()
+            .find_map(|(capture, value)| (capture == name).then_some(value))
+            .ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
+        T::deserialize(Scalar(value)).map_err(|error| match error.kind() {
+            ErrorKind::Value => ParamError::Invalid {
+                name: name.to_owned(),
+                message: error.to_string(),
+            },
+            ErrorKind::Shape => ParamError::Mismatch {
+                name: name.to_owned(),
+                ty: type_name::<T>(),
+                message: error.to_string(),
+            },
+        })
+    }
+
+    /// Deserializes all captures into `T`, as [`CurrentRoute::params_as`] does.
+    pub(crate) fn params_as<T: DeserializeOwned>(&self) -> Result<T, ParamsError> {
+        T::deserialize(Pairs(self.params())).map_err(|error| ParamsError::deserialize::<T>(&error))
+    }
 }
 
 /// The route selected for the current request.
@@ -118,12 +209,7 @@ impl<'a> CurrentRoute<'a> {
     /// parameter the request left out is not yielded.
     #[inline]
     pub fn params(&self) -> RouteParams<'a> {
-        RouteParams::new(
-            self.matched.target.as_ref().map_or("", Uri::path),
-            self.info.domain.as_ref().map_or(&[], |domain| &domain.captures),
-            &self.info.pattern.captures,
-            &self.matched.params,
-        )
+        self.captured().params()
     }
 
     /// Deserializes one capture by name.
@@ -133,22 +219,9 @@ impl<'a> CurrentRoute<'a> {
     /// the request left the optional capture out, [`ParamError::Invalid`] when
     /// the value doesn't parse, or [`ParamError::Mismatch`] when `T` can't
     /// hold one value.
+    #[inline]
     pub fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
-        let value = self
-            .params()
-            .find_map(|(capture, value)| (capture == name).then_some(value))
-            .ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
-        T::deserialize(Scalar(value)).map_err(|error| match error.kind() {
-            ErrorKind::Value => ParamError::Invalid {
-                name: name.to_owned(),
-                message: error.to_string(),
-            },
-            ErrorKind::Shape => ParamError::Mismatch {
-                name: name.to_owned(),
-                ty: type_name::<T>(),
-                message: error.to_string(),
-            },
-        })
+        self.captured().param(name)
     }
 
     /// Deserializes all captures into `T`: one value, a tuple in capture
@@ -157,7 +230,18 @@ impl<'a> CurrentRoute<'a> {
     /// # Errors
     /// Returns [`ParamsError::Invalid`] when a value doesn't parse, or
     /// [`ParamsError::Mismatch`] when the captures don't fit `T`.
+    #[inline]
     pub fn params_as<T: DeserializeOwned>(&self) -> Result<T, ParamsError> {
-        T::deserialize(Pairs(self.params())).map_err(|error| ParamsError::deserialize::<T>(&error))
+        self.captured().params_as()
+    }
+
+    #[inline]
+    fn captured(&self) -> Captured<'a> {
+        Captured::new(
+            self.info.domain.as_ref(),
+            &self.info.pattern,
+            self.info.scoped_bindings,
+            self.matched,
+        )
     }
 }

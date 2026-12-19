@@ -31,7 +31,7 @@ mod sealed {
 
 /// What a controller's parameter type requires of its route's captures.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParamFields {
     /// Any captures, filled by untyped forms.
     Untyped,
@@ -39,6 +39,9 @@ pub enum ParamFields {
     Struct {
         ty: &'static str,
         fields: &'static [&'static str],
+        /// The fields a value must have, which can't take an optional
+        /// capture, or `None` when they couldn't be found.
+        required: Option<Box<[&'static str]>>,
     },
     /// The parameter type is not a struct with named fields.
     NotStruct { ty: &'static str },
@@ -69,7 +72,11 @@ impl<P: Serialize + for<'de> Deserialize<'de> + 'static> ParamsKind for Typed<P>
     fn fields() -> ParamFields {
         let ty = type_name::<P>();
         match P::deserialize(FieldNames) {
-            Err(FieldsFound(Some(fields))) => ParamFields::Struct { ty, fields },
+            Err(FieldsFound(Some(fields))) => ParamFields::Struct {
+                ty,
+                fields,
+                required: required_fields::<P>(),
+            },
             _ => ParamFields::NotStruct { ty },
         }
     }
@@ -476,5 +483,142 @@ impl<'de> de::Deserializer<'de> for FieldNames {
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
         option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+/// Finds the fields a struct can't be deserialized without: those that
+/// aren't an `Option` and have no default.
+///
+/// It deserializes the struct from a map holding only the fields found
+/// required so far, each with a placeholder value, until no field is missing.
+/// Returns `None` when a placeholder doesn't fit a field's type.
+fn required_fields<P: for<'de> Deserialize<'de>>() -> Option<Box<[&'static str]>> {
+    let mut required = Vec::new();
+    loop {
+        match P::deserialize(Probe { present: &required }) {
+            Ok(_) => return Some(required.into_boxed_slice()),
+            Err(ProbeError::Missing(field)) if !required.contains(&field) => required.push(field),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Why a [`Probe`] failed.
+#[derive(Debug)]
+enum ProbeError {
+    /// The struct has no default for a field the map leaves out.
+    Missing(&'static str),
+    /// A placeholder doesn't fit a field's type.
+    Other,
+}
+
+impl fmt::Display for ProbeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("probing a parameter struct")
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+impl de::Error for ProbeError {
+    #[inline]
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self::Other
+    }
+
+    #[inline]
+    fn missing_field(field: &'static str) -> Self {
+        Self::Missing(field)
+    }
+}
+
+/// A map with a placeholder value for each field in `present`.
+struct Probe<'p> {
+    present: &'p [&'static str],
+}
+
+impl<'de> de::Deserializer<'de> for Probe<'_> {
+    type Error = ProbeError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_map(ProbeMap {
+            fields: self.present.iter(),
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+struct ProbeMap<'p> {
+    fields: std::slice::Iter<'p, &'static str>,
+}
+
+impl<'de> de::MapAccess<'de> for ProbeMap<'_> {
+    type Error = ProbeError;
+
+    fn next_key_seed<K: de::DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, ProbeError> {
+        self.fields
+            .next()
+            .map(|&field| seed.deserialize(de::value::StrDeserializer::new(field)))
+            .transpose()
+    }
+
+    fn next_value_seed<V: de::DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, ProbeError> {
+        seed.deserialize(Placeholder)
+    }
+}
+
+/// A value any scalar field accepts: zero, `false`, or the text `"0"`.
+struct Placeholder;
+
+/// Answers each integer hint with zero, which every integer type accepts.
+macro_rules! zero_placeholders {
+    ($($method:ident)*) => {
+        $(
+            fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+                visitor.visit_u64(0)
+            }
+        )*
+    };
+}
+
+impl<'de> de::Deserializer<'de> for Placeholder {
+    type Error = ProbeError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_str("0")
+    }
+
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_bool(false)
+    }
+
+    zero_placeholders! {
+        deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 deserialize_i128
+        deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_f64(0.0)
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_f64(0.0)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(self, _: &'static str, visitor: V) -> Result<V::Value, ProbeError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        char str string bytes byte_buf
+        unit unit_struct seq tuple tuple_struct map struct enum identifier ignored_any
     }
 }

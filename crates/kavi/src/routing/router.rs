@@ -75,15 +75,17 @@ const ANY: [Method; 7] = [
 /// Literal braces are escaped as `{{` and `}}`, and Unicode literals are
 /// encoded. Trailing slashes are not significant, in declarations or requests.
 ///
-/// Recognition tries routes with a matching domain first, then routes without
-/// one. Within them it uses the requested method, then radix
-/// static/parameter/catch-all specificity. Constrained captures precede
+/// Recognition looks for a route for the requested method on routes with a
+/// matching domain first, then on routes without one. Within them it uses
+/// radix static/parameter/catch-all specificity. Constrained captures precede
 /// unconstrained candidates of the same shape; equal candidates use
-/// registration order. A GET route also answers HEAD. A path whose routes
-/// don't handle the method gets a `405` with an `Allow` header, and an
-/// `OPTIONS` request to it gets a `204` with that header. A GET or HEAD
-/// request that matches no route reaches the [`fallback`](Self::fallback) for
-/// the longest matching prefix, or else gets a `404`.
+/// registration order. A GET route also answers HEAD. When no route handles
+/// the method, a path that routes match with other methods, on any matching
+/// host, gets a `405` with an `Allow` header listing them, and an `OPTIONS`
+/// request to it gets a `204` with that header. A GET or HEAD request that
+/// matches no route reaches the [`fallback`](Self::fallback) for the longest
+/// matching prefix, or else gets a `404`. These answers run only the
+/// application defaults, not route or group middleware.
 ///
 /// The application builds every worker's router and compiles it against the
 /// worker's services, checking that the services each controller and
@@ -275,6 +277,12 @@ impl Router {
     /// fallback or its middleware, so a form posted to a missing page isn't
     /// refused by middleware meant for pages. Like other routes, a fallback
     /// can add middleware or opt out of it. A fallback has no URL of its own.
+    ///
+    /// A fallback isn't a route, so [`crate::context::Context::route`] is
+    /// `None` while it runs. It reads the captures of its group's domain and
+    /// prefix, such as `account` in `{account}.example.com`, with
+    /// [`crate::http::RequestExt::param`], and binds models with
+    /// [`super::Bound`], as a route does.
     #[track_caller]
     pub fn fallback<C: Controller>(&mut self, controller: C) -> Route<'_> {
         self.push_route(RouteDeclaration {
@@ -536,6 +544,7 @@ impl Compiler<'_> {
                 constraints,
                 handler_name,
                 middleware,
+                scoped_bindings: route.scoped_bindings.unwrap_or(scope.scoped_bindings),
                 location: route.location,
             };
             // A later fallback for the same domain and prefix replaces an earlier one.

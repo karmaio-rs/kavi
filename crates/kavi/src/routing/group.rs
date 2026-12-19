@@ -85,7 +85,9 @@ impl<'a> RouteGroup<'a> {
     /// Capture names must be distinct across the domain and the path.
     ///
     /// Routes with a domain take precedence over routes without one, which
-    /// answer on every host. Among domains, the one registered first wins.
+    /// answer on every host. Among domains, the one registered first wins. A
+    /// route without a domain still answers a method that the domain's routes
+    /// for the same path don't handle.
     pub fn domain(mut self, domain: &str) -> Self {
         self.settings.domain = Some(domain.to_owned());
         self

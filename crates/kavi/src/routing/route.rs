@@ -174,6 +174,8 @@ macro_rules! constraint_helpers {
         }
 
         /// Constrains a capture to one of the given values, matched exactly.
+        ///
+        /// With no values, nothing could match, so the routes fail to build.
         #[track_caller]
         pub fn where_in(
             self: $receiver,

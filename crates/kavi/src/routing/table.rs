@@ -2,8 +2,8 @@ use std::{str::Utf8Error, sync::Arc};
 
 use super::{
     CurrentRoute, RouteInfo,
-    compile::{Host, Paths},
-    current::Matched,
+    compile::Paths,
+    current::{Captured, Matched, Selected},
     params::{Captures, Param},
     pattern::trim_request_path,
 };
@@ -26,10 +26,12 @@ pub(crate) enum Recognized<'a> {
         chain: &'a [usize],
         matched: Matched,
     },
-    /// No route matched a `GET` or `HEAD` request, and a fallback handles it.
+    /// No route matched a `GET` or `HEAD` request, and a fallback handles it;
+    /// its group's captures go to the request's context.
     Fallback {
         controller: &'a dyn ErasedController,
         chain: &'a [usize],
+        matched: Matched,
     },
     /// An `OPTIONS` request for a path whose routes don't handle `OPTIONS`;
     /// the response lists the methods they do handle.
@@ -72,10 +74,33 @@ impl RoutingTable {
         &self.paths.routes
     }
 
-    /// Describes a recognized route through the shared catalog.
+    /// Describes a recognized route through the shared catalog, or returns
+    /// `None` for a fallback, which isn't a route.
     #[inline]
-    pub(crate) fn current<'a>(&'a self, matched: &'a Matched) -> CurrentRoute<'a> {
-        CurrentRoute::new(&self.paths.routes[matched.route], matched)
+    pub(crate) fn current<'a>(&'a self, matched: &'a Matched) -> Option<CurrentRoute<'a>> {
+        match matched.selected {
+            Selected::Route(route) => Some(CurrentRoute::new(&self.paths.routes[route], matched)),
+            Selected::Fallback(_) => None,
+        }
+    }
+
+    /// Names the captures of a recognized route or fallback.
+    pub(crate) fn captured<'a>(&'a self, matched: &'a Matched) -> Captured<'a> {
+        match matched.selected {
+            Selected::Route(route) => {
+                let route = &self.paths.routes[route];
+                Captured::new(route.domain.as_ref(), &route.pattern, route.scoped_bindings, matched)
+            }
+            Selected::Fallback(fallback) => {
+                let fallback = &self.paths.fallbacks[fallback];
+                Captured::new(
+                    fallback.domain.as_ref(),
+                    &fallback.pattern,
+                    fallback.scoped_bindings,
+                    matched,
+                )
+            }
+        }
     }
 
     #[inline]
@@ -91,11 +116,14 @@ impl RoutingTable {
 
     /// Selects the route for a request's method, host, and target.
     ///
-    /// Hosts with a domain are tried first, in registration order, then routes
-    /// that answer on every host. The first host whose routes match the path
-    /// with any method decides: its route for the method, or a `405` listing
-    /// the methods it has. A `GET` or `HEAD` request that no route matches
-    /// goes to the fallback with the longest matching prefix on its host.
+    /// Every host that serves the request's host is tried for the method:
+    /// domains in registration order, then routes that answer on every host.
+    /// When none has a route for it, a path that some host's routes match with
+    /// other methods gets a `405` listing all of them, or the automatic answer
+    /// to `OPTIONS`. A `GET` or `HEAD` request that no route matches goes to
+    /// the fallback with the longest matching prefix on its host, domains
+    /// first. A path whose captures aren't valid UTF-8 once decoded, and that
+    /// nothing else matches, is a bad request.
     pub(crate) fn recognize(
         &self,
         method: &Method,
@@ -109,31 +137,60 @@ impl RoutingTable {
         let path = trim_request_path(original);
         let mut domain_params = Captures::new();
         let mut params = Captures::new();
+        let mut invalid = None;
+
+        for candidate in &self.paths.hosts {
+            let Some(paths) = candidate.methods.get(method) else {
+                continue;
+            };
+            if !candidate.accepts(host, &mut domain_params) {
+                continue;
+            }
+            match paths.at(path, &*self.paths.routes, &mut params) {
+                Ok(Some(route)) => {
+                    let endpoint = &self.endpoints[route];
+                    return Ok(Recognized::Route {
+                        controller: &*endpoint.controller,
+                        chain: &endpoint.chain,
+                        matched: matched(Selected::Route(route), uri, domain_params, params),
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    invalid.get_or_insert(error);
+                }
+            }
+        }
+
+        let mut allowed = Vec::new();
         for candidate in &self.paths.hosts {
             if !candidate.accepts(host, &mut domain_params) {
                 continue;
             }
-            if let Some(route) = self.route_at(candidate, method, path, &mut params)? {
-                let endpoint = &self.endpoints[route];
-                if !domain_params.is_empty() {
-                    params.insert_many(0, domain_params);
+            for (registered, paths) in candidate.methods.iter() {
+                if registered == method || allowed.contains(registered) {
+                    continue;
                 }
-                // Trimming keeps the path's start, so capture ranges index the target's path.
-                let target = params.iter().any(Param::borrows_path).then(|| uri.clone());
-                return Ok(Recognized::Route {
-                    controller: &*endpoint.controller,
-                    chain: &endpoint.chain,
-                    matched: Matched { route, target, params },
-                });
+                match paths.matches(path, &*self.paths.routes) {
+                    Ok(true) => allowed.push(registered.clone()),
+                    Ok(false) => {}
+                    Err(error) => {
+                        invalid.get_or_insert(error);
+                    }
+                }
             }
-            let allowed = self.allowed(candidate, method, path)?;
-            if !allowed.is_empty() {
-                return if *method == Method::OPTIONS {
-                    Ok(Recognized::Options(allowed))
-                } else {
-                    Err(RecognitionError::MethodNotAllowed(allowed))
-                };
+        }
+        if !allowed.is_empty() {
+            // Every recognized path answers `OPTIONS`.
+            if !allowed.contains(&Method::OPTIONS) {
+                allowed.push(Method::OPTIONS);
             }
+            allowed.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+            return if *method == Method::OPTIONS {
+                Ok(Recognized::Options(allowed))
+            } else {
+                Err(RecognitionError::MethodNotAllowed(allowed))
+            };
         }
 
         if matches!(*method, Method::GET | Method::HEAD) {
@@ -144,55 +201,39 @@ impl RoutingTable {
                 if !candidate.accepts(host, &mut domain_params) {
                     continue;
                 }
-                if let Some(fallback) = fallbacks
-                    .at(path, &*self.paths.fallbacks, &mut params)
-                    .map_err(RecognitionError::InvalidCapture)?
-                {
-                    let endpoint = &self.fallbacks[fallback];
-                    return Ok(Recognized::Fallback {
-                        controller: &*endpoint.controller,
-                        chain: &endpoint.chain,
-                    });
+                match fallbacks.at(path, &*self.paths.fallbacks, &mut params) {
+                    Ok(Some(fallback)) => {
+                        // The trailing catch-all that reaches the paths below
+                        // the prefix is no capture of the fallback's.
+                        params.truncate(self.paths.fallbacks[fallback].pattern.captures.len());
+                        let endpoint = &self.fallbacks[fallback];
+                        return Ok(Recognized::Fallback {
+                            controller: &*endpoint.controller,
+                            chain: &endpoint.chain,
+                            matched: matched(Selected::Fallback(fallback), uri, domain_params, params),
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        invalid.get_or_insert(error);
+                    }
                 }
             }
         }
-        Err(RecognitionError::NotFound)
+        Err(invalid.map_or(RecognitionError::NotFound, RecognitionError::InvalidCapture))
     }
+}
 
-    fn route_at(
-        &self,
-        host: &Host,
-        method: &Method,
-        path: &str,
-        params: &mut Captures,
-    ) -> Result<Option<usize>, RecognitionError> {
-        let Some(paths) = host.methods.get(method) else {
-            return Ok(None);
-        };
-        paths
-            .at(path, &*self.paths.routes, params)
-            .map_err(RecognitionError::InvalidCapture)
+/// Records a selection's captures: the domain's, then the path's.
+fn matched(selected: Selected, uri: &Uri, domain: Captures, mut params: Captures) -> Matched {
+    if !domain.is_empty() {
+        params.insert_many(0, domain);
     }
-
-    /// The methods a host's routes accept for a path, with `OPTIONS`, which
-    /// every recognized path answers; empty when no route matches the path.
-    fn allowed(&self, host: &Host, method: &Method, path: &str) -> Result<Vec<Method>, RecognitionError> {
-        let mut allowed = Vec::new();
-        for (registered, paths) in host.methods.iter() {
-            if registered != method
-                && paths
-                    .matches(path, &*self.paths.routes)
-                    .map_err(RecognitionError::InvalidCapture)?
-            {
-                allowed.push(registered.clone());
-            }
-        }
-        if !allowed.is_empty() {
-            if !allowed.contains(&Method::OPTIONS) {
-                allowed.push(Method::OPTIONS);
-            }
-            allowed.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        }
-        Ok(allowed)
+    // Trimming keeps the path's start, so capture ranges index the target's path.
+    let target = params.iter().any(Param::borrows_path).then(|| uri.clone());
+    Matched {
+        selected,
+        target,
+        params,
     }
 }

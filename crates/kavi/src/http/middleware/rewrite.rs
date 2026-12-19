@@ -10,34 +10,6 @@ use crate::{
     },
 };
 
-/// Removes trailing slashes before routing, preserving the root and query string.
-///
-/// This rewrites rather than redirects. Interior repeated slashes and encoded
-/// path bytes are preserved. Register it on the application stack, before
-/// route selection.
-#[crate::dispatch::middleware(crate = "crate")]
-pub async fn normalize_path(request: &mut Request, next: Next<'_>) -> Result<Response, Error> {
-    normalize(request)?;
-    Ok(next.run(request).await)
-}
-
-fn normalize(request: &mut Request) -> Result<(), Error> {
-    let path = request.uri().path();
-    let normalized = path.trim_end_matches('/');
-    let normalized = if normalized.is_empty() { "/" } else { normalized };
-    if path.starts_with('/') && normalized != path {
-        let mut target = normalized.to_owned();
-        if let Some(query) = request.uri().query() {
-            target.push('?');
-            target.push_str(query);
-        }
-        let mut parts = request.uri().clone().into_parts();
-        parts.path_and_query = Some(target.parse().map_err(Error::internal)?);
-        *request.uri_mut() = crate::http::Uri::from_parts(parts).map_err(Error::internal)?;
-    }
-    Ok(())
-}
-
 /// The header [`method_override`] reads in Kavi's default stack.
 pub const METHOD_OVERRIDE: HeaderName = HeaderName::from_static("x-http-method-override");
 

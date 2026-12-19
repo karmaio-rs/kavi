@@ -187,7 +187,10 @@ pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
 /// and `destroy`.
 ///
 /// `resource!(photos)` registers each of those controllers that `photos`
-/// defines, under the resource name `photos`. A nested module names a nested
+/// defines and the route file can see, under the resource name `photos`. A
+/// controller the route file can't see, such as one that isn't `pub` in a
+/// child module, is left out silently; list the actions, as below, to have a
+/// missing or hidden controller fail to compile. A nested module names a nested
 /// resource, so `resource!(photos::comments)` registers `photos.comments`,
 /// with paths such as `/photos/{photo}/comments`. Modules up to and including
 /// a `controllers` module are left out of the name, and underscores become

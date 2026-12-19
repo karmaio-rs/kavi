@@ -54,7 +54,7 @@ use crate::{
     Error,
     foundation::AppParts,
     http::{Method, RequestContext, Uri},
-    routing::{CurrentRoute, Matched},
+    routing::{Captured, CurrentRoute, Matched},
     service::{Frame, ScopedCell},
 };
 
@@ -232,10 +232,17 @@ impl Context {
     /// no route matched, and outside requests.
     #[inline]
     pub fn route(&self) -> Option<CurrentRoute<'_>> {
-        self.route.get().map(|matched| self.app.routes.current(matched))
+        self.route.get().and_then(|matched| self.app.routes.current(matched))
     }
 
-    /// Records the route recognized for the request.
+    /// Returns the captures of the request's route, or of the fallback that
+    /// handles it, which are its group's domain and prefix captures.
+    #[inline]
+    pub(crate) fn captured(&self) -> Option<Captured<'_>> {
+        self.route.get().map(|matched| self.app.routes.captured(matched))
+    }
+
+    /// Records the route or fallback recognized for the request.
     pub(crate) fn set_route(&self, matched: Matched) {
         if self.route.set(matched).is_err() {
             unreachable!("a request is routed once");

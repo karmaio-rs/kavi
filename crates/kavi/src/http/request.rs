@@ -245,9 +245,10 @@ pub trait RequestExt {
     /// Deserializes a captured path parameter of the request's route by name.
     ///
     /// The route is read from the current [`crate::context::Context`]; see
-    /// [`crate::context::Context::route`] for the route's other details.
-    /// Values remain those recognized from the original URI, even after URI
-    /// changes.
+    /// [`crate::context::Context::route`] for the route's other details. A
+    /// fallback's parameters are the captures of its group's domain and
+    /// prefix. Values remain those recognized from the original URI, even
+    /// after URI changes.
     ///
     /// # Errors
     /// Returns [`ParamError::Missing`] for an absent parameter or an unrouted
@@ -631,16 +632,16 @@ impl RequestExt for Request {
 
     fn param<T: DeserializeOwned>(&self, name: &str) -> Result<T, ParamError> {
         let context = context::installed().ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
-        let route = context
-            .route()
+        let captured = context
+            .captured()
             .ok_or_else(|| ParamError::Missing { name: name.to_owned() })?;
-        route.param(name)
+        captured.param(name)
     }
 
     fn params<T: DeserializeOwned>(&self) -> Result<T, ParamsError> {
         let context = context::installed().ok_or(ParamsError::Unrouted)?;
-        let route = context.route().ok_or(ParamsError::Unrouted)?;
-        route.params_as()
+        let captured = context.captured().ok_or(ParamsError::Unrouted)?;
+        captured.params_as()
     }
 
     #[inline]

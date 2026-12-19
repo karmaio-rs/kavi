@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use regex::Regex;
 
 use super::{
@@ -101,33 +103,29 @@ impl Domain {
 
     /// Matches a request's host, without its port, and appends its captures.
     ///
-    /// Returns whether the host matches; `params` holds scratch values otherwise.
+    /// Returns whether the host matches. Captures are allocated only for a
+    /// host that matches; `params` is left as it was otherwise.
     pub(super) fn matches(&self, host: &str, params: &mut Captures) -> bool {
         let host = host.strip_suffix('.').unwrap_or(host);
-        let mut labels = host.split('.');
-        for label in &self.labels {
-            let Some(value) = labels.next() else {
-                return false;
-            };
-            match label {
-                Label::Literal(literal) => {
-                    if !literal.eq_ignore_ascii_case(value) {
-                        return false;
-                    }
-                }
-                Label::Capture(slot) => {
-                    if value.is_empty() {
-                        return false;
-                    }
-                    let value = value.to_ascii_lowercase();
-                    if !self.captures[*slot].matches(&value) {
-                        return false;
-                    }
-                    params.push(Param::Decoded(value.into_boxed_str()));
-                }
+        let matches = host.split('.').count() == self.labels.len()
+            && self.labels(host).all(|(label, value)| match label {
+                Label::Literal(literal) => literal.eq_ignore_ascii_case(value),
+                Label::Capture(slot) => !value.is_empty() && self.captures[*slot].matches(&lowercase(value)),
+            });
+        if !matches {
+            return false;
+        }
+        for (label, value) in self.labels(host) {
+            if let Label::Capture(_) = label {
+                params.push(Param::Decoded(value.to_ascii_lowercase().into_boxed_str()));
             }
         }
-        labels.next().is_none()
+        true
+    }
+
+    /// Pairs the pattern's labels with the host's.
+    fn labels<'a>(&'a self, host: &'a str) -> impl Iterator<Item = (&'a Label, &'a str)> {
+        self.labels.iter().zip(host.split('.'))
     }
 
     /// Fills the domain's captures, for a URL to one of its routes.
@@ -163,5 +161,14 @@ impl Domain {
             }
         }
         Ok(host)
+    }
+}
+
+/// A host label in lowercase, borrowed when it already is.
+fn lowercase(label: &str) -> Cow<'_, str> {
+    if label.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(label.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(label)
     }
 }

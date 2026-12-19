@@ -11,7 +11,6 @@
 use std::{
     any::TypeId,
     collections::{HashMap, HashSet},
-    fmt::Write,
     panic::Location,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -59,14 +58,16 @@ pub(super) struct FallbackSpec {
     pub(super) constraints: Vec<ConstraintSpec>,
     pub(super) handler_name: &'static str,
     pub(super) middleware: Vec<&'static str>,
+    pub(super) scoped_bindings: ScopedBindings,
     pub(super) location: &'static Location<'static>,
 }
 
 /// A compiled fallback: the prefix it handles and its host.
 #[derive(Debug)]
 pub(super) struct FallbackInfo {
-    pattern: Pattern,
-    domain: Option<Domain>,
+    pub(super) pattern: Pattern,
+    pub(super) domain: Option<Domain>,
+    pub(super) scoped_bindings: ScopedBindings,
     location: &'static Location<'static>,
 }
 
@@ -154,14 +155,18 @@ impl Paths {
                     location: spec.location,
                 });
             }
-            for (i, method) in spec.methods.iter().enumerate() {
-                if spec.methods[..i].contains(method) {
+            // Each method once, so the matchers don't report a repeat again.
+            let mut methods = Vec::with_capacity(spec.methods.len());
+            for method in &spec.methods {
+                if methods.contains(method) {
                     problems.push(RouteProblem::DuplicateMethod {
                         path: pattern.as_str().to_owned(),
                         method: method.clone(),
                         first: spec.location,
                         second: spec.location,
                     });
+                } else {
+                    methods.push(method.clone());
                 }
             }
             check_params(spec, &pattern, domain.as_ref(), &mut problems);
@@ -176,7 +181,7 @@ impl Paths {
             routes.push(RouteInfo {
                 pattern,
                 domain,
-                methods: spec.methods.clone(),
+                methods,
                 handler: spec.handler,
                 handler_name: spec.handler_name,
                 target: spec.target.clone(),
@@ -201,16 +206,15 @@ impl Paths {
                 fallbacks.push(FallbackInfo {
                     pattern,
                     domain,
+                    scoped_bindings: spec.scoped_bindings,
                     location: spec.location,
                 });
             }
         }
 
-        let hosts = if problems.is_empty() {
-            compile_hosts(&routes, &fallbacks, &mut problems)
-        } else {
-            Vec::new()
-        };
+        // Conflicts among the routes that compiled are reported with the
+        // other problems, so one failed build lists them all.
+        let hosts = compile_hosts(&routes, &fallbacks, &mut problems);
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -226,12 +230,14 @@ impl Paths {
     }
 }
 
-/// Checks that a typed controller's parameter fields name the route's captures.
+/// Checks that a typed controller's parameter fields name the route's
+/// captures, and that a capture the request may leave out has a field that
+/// can be absent.
 fn check_params(spec: &RouteSpec, pattern: &Pattern, domain: Option<&Domain>, problems: &mut Vec<RouteProblem>) {
-    let reason = match spec.params {
+    let reason = match &spec.params {
         ParamFields::Untyped => return,
         ParamFields::NotStruct { ty } => format!("`{ty}` must be a struct whose fields name the parameters"),
-        ParamFields::Struct { ty, fields } => {
+        ParamFields::Struct { ty, fields, required } => {
             let captures: Vec<&str> = domain
                 .into_iter()
                 .flat_map(Domain::capture_names)
@@ -243,23 +249,31 @@ fn check_params(spec: &RouteSpec, pattern: &Pattern, domain: Option<&Domain>, pr
                 .copied()
                 .filter(|field| !captures.contains(field))
                 .collect();
-            if missing.is_empty() && extra.is_empty() {
+            // A capture the request may leave out needs a field that may be absent.
+            let absent: Vec<&str> = pattern
+                .captures
+                .iter()
+                .filter(|capture| capture.optional)
+                .map(|capture| capture.name.as_str())
+                .filter(|name| required.as_deref().is_some_and(|required| required.contains(name)))
+                .collect();
+            if missing.is_empty() && extra.is_empty() && absent.is_empty() {
                 return;
             }
-            let mut reason = format!("`{ty}`");
+            let mut reasons = Vec::new();
             if !missing.is_empty() {
-                write!(reason, " has no field for {}", quoted(&missing)).expect("writing to a String");
+                reasons.push(format!("has no field for {}", quoted(&missing)));
             }
             if !extra.is_empty() {
-                let joiner = if missing.is_empty() { "" } else { ", and" };
-                write!(
-                    reason,
-                    "{joiner} has fields the route doesn't capture: {}",
-                    quoted(&extra)
-                )
-                .expect("writing to a String");
+                reasons.push(format!("has fields the route doesn't capture: {}", quoted(&extra)));
             }
-            reason
+            if !absent.is_empty() {
+                reasons.push(format!(
+                    "requires {}, which the route may leave out; make it an `Option` or give it a default",
+                    quoted(&absent)
+                ));
+            }
+            format!("`{ty}` {}", reasons.join(", and "))
         }
     };
     problems.push(RouteProblem::Params {

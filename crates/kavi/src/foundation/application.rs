@@ -288,7 +288,14 @@ impl Application {
                 context.set_route(matched);
                 (chain, Terminal::Controller(controller))
             }
-            Ok(Recognized::Fallback { controller, chain }) => (chain, Terminal::Controller(controller)),
+            Ok(Recognized::Fallback {
+                controller,
+                chain,
+                matched,
+            }) => {
+                context.set_route(matched);
+                (chain, Terminal::Controller(controller))
+            }
             Ok(Recognized::Options(allowed)) => (
                 routes.error_chain(),
                 Terminal::Response(Box::new(options_response(&allowed))),

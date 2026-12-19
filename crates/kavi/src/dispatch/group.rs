@@ -15,12 +15,12 @@ pub trait IntoMiddleware {
 ///
 /// ```rust
 /// use kavi::dispatch::MiddlewareGroup;
-/// use kavi::http::middleware::{normalize_path, request_id, RequestIdOptions};
+/// use kavi::http::middleware::{METHOD_OVERRIDE, method_override, request_id, RequestIdOptions};
 ///
 /// pub fn edge() -> MiddlewareGroup {
 ///     MiddlewareGroup::new()
 ///         .with(request_id(RequestIdOptions::default()))
-///         .with(normalize_path)
+///         .with(method_override(METHOD_OVERRIDE))
 /// }
 /// ```
 ///

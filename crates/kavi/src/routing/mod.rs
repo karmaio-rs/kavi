@@ -23,7 +23,8 @@
 //!
 //! # Recognition
 //!
-//! Routes with a matching domain are tried first, then routes without one.
+//! Routes with a matching domain are tried first for the requested method,
+//! then routes without one; a `405` lists the methods of every matching host.
 //! The Kavi-owned radix matcher uses structural specificity within the
 //! requested method. At an equivalent structure, more constrained candidates
 //! precede plain captures; ties follow registration order. Constraints inspect
@@ -32,7 +33,9 @@
 //! handle. The selected route is recorded in the request's
 //! [`crate::context::Context`]; read it with
 //! [`crate::context::Context::route`] as a [`CurrentRoute`], or its parameters
-//! with [`crate::http::RequestExt::params`] and [`Bound`] models.
+//! with [`crate::http::RequestExt::params`] and [`Bound`] models. A fallback
+//! isn't a route, but it reads its group's domain and prefix captures the
+//! same way.
 //!
 //! # Middleware
 //!
@@ -41,7 +44,10 @@
 //! returns unwinds in reverse. A scope can opt out of a middleware type it
 //! would inherit with `without_middleware`. Controllers and middleware are
 //! owned once per worker; the compiler flattens all levels into one ordered
-//! chain per endpoint.
+//! chain per endpoint. A request that matches no route, a `405`, and the
+//! automatic answer to `OPTIONS` run only the application defaults, not route
+//! or group middleware, so middleware that must see them, such as
+//! [`crate::http::middleware::cors`], belongs on the application stack.
 //!
 //! # Building
 //!
@@ -56,8 +62,9 @@
 //!
 //! # Links
 //!
-//! A route is linked to by its controller, with [`crate::routing::url::route`] or
-//! [`RoutingTable::path_to`]. A controller with `#[controller(params = T)]`
+//! A route is linked to by its controller, with [`crate::routing::url::route`],
+//! which gives an absolute URL, or [`RoutingTable::path_to`], which gives a
+//! path. A controller with `#[controller(params = T)]`
 //! takes a `T`, checked at compile time; others take untyped forms through
 //! [`RouteArgs`]. Templates link by the end of the controller's path, such as
 //! `posts::show`, with [`crate::routing::url::action`].
@@ -89,7 +96,7 @@ pub use binding::BindingParam;
 pub use binding::{BindingError, Bound, RouteModel};
 pub(crate) use compile::RouteCache;
 pub use current::CurrentRoute;
-pub(crate) use current::Matched;
+pub(crate) use current::{Captured, Matched};
 pub use domain::Domain;
 pub use error::{BuildError, MissingService, RouteProblem, UrlError};
 pub use files::{RouteFile, Routing};

@@ -63,7 +63,7 @@
 //! functions and filters:
 //!
 //! - `url(path)`: an absolute URL for a path on the current request's origin.
-//! - `action(name, ..)`: a link to the route whose controller's path ends with
+//! - `action(name, ..)`: an absolute URL to the route whose controller's path ends with
 //!   `name`, such as `posts::show`, as [`crate::routing::url::action`] makes. Positional
 //!   values fill the route's parameters, a map such as a model fills one with
 //!   its `id` or the field the placeholder names, and named values fill

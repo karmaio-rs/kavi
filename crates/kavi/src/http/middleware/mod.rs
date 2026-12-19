@@ -38,7 +38,7 @@ pub use limits::{ConcurrencyOptions, body_limit, concurrency_limit};
 pub use proxy::{ProxyOptions, trusted_proxies};
 pub use recommended::{DefaultsOptions, defaults};
 pub use request_ids::{RequestIdOptions, request_id};
-pub use rewrite::{METHOD_OVERRIDE, method_override, normalize_path};
+pub use rewrite::{METHOD_OVERRIDE, method_override};
 pub use security::{
     ContentTypeOptions, FrameOptions, ReferrerPolicy, SecureHeadersOptions, SecureHeadersOptionsBuilder,
     SecureHeadersOptionsError, secure_headers,

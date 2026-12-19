@@ -80,7 +80,7 @@ fn url(app_url: &str, path: &str) -> String {
     crate::routing::url::join_origin(&origin, path)
 }
 
-/// `action("posts::show", post, page=2)`: a link to the route whose
+/// `action("posts::show", post, page=2)`: an absolute URL to the route whose
 /// controller's path ends with the name. Positional values fill its
 /// parameters in order, and named values fill parameters by name or become
 /// the query string.

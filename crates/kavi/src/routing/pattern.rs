@@ -586,6 +586,11 @@ pub(super) fn compile_constraint(expression: &str) -> Result<Regex, regex::Error
     // Parsing resolves flags and comments before anchors are added. Appending a
     // textual wrapper would let a trailing verbose-mode comment consume it.
     let expression = regex_syntax::parse(expression).map_err(|error| regex::Error::Syntax(error.to_string()))?;
+    if expression.properties().maximum_len() == Some(0) {
+        return Err(regex::Error::Syntax(
+            "it matches only an empty value, and a capture is never empty".to_owned(),
+        ));
+    }
     let anchored = Hir::concat(vec![Hir::look(Look::Start), expression, Hir::look(Look::End)]);
     Regex::new(&anchored.to_string())
 }

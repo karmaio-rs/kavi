@@ -5,7 +5,7 @@ use std::{any::type_name, ops::Deref, rc::Rc};
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use super::{CurrentRoute, ScopedBindings};
+use super::{Captured, ScopedBindings};
 use crate::{
     Error,
     context::{self, Context},
@@ -183,10 +183,10 @@ pub(crate) async fn find<T: RouteModel>() -> Result<Rc<T>, Error> {
 /// The parameter that names `T`'s record, and the parents it is scoped to.
 fn locate<T: RouteModel>(context: &Context) -> Result<(BindingParam, Vec<BindingParam>), Error> {
     let model = type_name::<T>();
-    let route = context
-        .route()
+    let captured = context
+        .captured()
         .ok_or_else(|| Error::internal(BindingError::Unrouted { model }))?;
-    let mut parameters = parameters(&route);
+    let mut parameters = parameters(&captured);
     let position = parameters
         .iter()
         .position(|parameter| parameter.name == T::PARAMETER)
@@ -198,7 +198,7 @@ fn locate<T: RouteModel>(context: &Context) -> Result<(BindingParam, Vec<Binding
         })?;
     let parameter = parameters.remove(position);
     parameters.truncate(position);
-    let scoped = match route.info().scoped_bindings() {
+    let scoped = match captured.scoped_bindings() {
         ScopedBindings::All => true,
         ScopedBindings::CustomKeys => parameter.field.is_some(),
         ScopedBindings::None => false,
@@ -210,21 +210,14 @@ fn locate<T: RouteModel>(context: &Context) -> Result<(BindingParam, Vec<Binding
 }
 
 /// The route's parameters with the fields their captures name.
-fn parameters(route: &CurrentRoute<'_>) -> Vec<BindingParam> {
-    let info = route.info();
-    let fields = info
-        .domain()
-        .into_iter()
-        .flat_map(|domain| &domain.captures)
-        .chain(&info.pattern().captures)
-        .map(|capture| capture.field.clone());
-    route
+fn parameters(captured: &Captured<'_>) -> Vec<BindingParam> {
+    captured
         .params()
-        .zip(fields)
+        .zip(captured.fields())
         .map(|((name, value), field)| BindingParam {
             name: name.to_owned(),
             value: value.to_owned(),
-            field,
+            field: field.map(str::to_owned),
         })
         .collect()
 }

@@ -149,7 +149,9 @@ impl Matcher {
     /// Recognizes `path`, writing the selected route's decoded captures to `params`.
     ///
     /// Returns the selected route's index. `params` holds scratch values when
-    /// nothing is selected.
+    /// nothing is selected. A candidate whose captures aren't valid UTF-8 once
+    /// decoded doesn't match, and the search goes on; the decoding error is
+    /// returned only when no other candidate matches.
     pub(super) fn at<P: Patterns + ?Sized>(
         &self,
         path: &str,
@@ -180,6 +182,7 @@ impl Matcher {
             leaf: false,
         });
         let mut ranges = Ranges::new();
+        let mut invalid = None;
         while let Some(search) = next.take().or_else(|| stack.pop()) {
             ranges.truncate(search.params);
             if let Some(capture) = search.capture {
@@ -188,7 +191,7 @@ impl Matcher {
             let node = search.node;
             let offset = search.offset;
             if search.leaf {
-                if let Some(id) = node.qualify(path, &ranges, routes, params)? {
+                if let Some(id) = node.qualify(path, &ranges, routes, params, &mut invalid) {
                     return Ok(Some(id));
                 }
                 continue;
@@ -203,7 +206,7 @@ impl Matcher {
                     }
                     let offset = offset + node.prefix.len();
                     if offset == path.len() {
-                        if let Some(id) = node.qualify(path, &ranges, routes, params)? {
+                        if let Some(id) = node.qualify(path, &ranges, routes, params, &mut invalid) {
                             return Ok(Some(id));
                         }
                         continue;
@@ -270,33 +273,42 @@ impl Matcher {
                         continue;
                     }
                     ranges.push(offset..path.len());
-                    if let Some(id) = node.qualify(path, &ranges, routes, params)? {
+                    if let Some(id) = node.qualify(path, &ranges, routes, params, &mut invalid) {
                         return Ok(Some(id));
                     }
                 }
             }
         }
-        Ok(None)
+        invalid.map_or(Ok(None), Err)
     }
 }
 
 impl Node {
+    /// Returns the first candidate whose constraints accept the decoded
+    /// captures. Captures that don't decode match no candidate; the first
+    /// such error is kept in `invalid`.
     fn qualify<P: Patterns + ?Sized>(
         &self,
         path: &str,
         ranges: &[Range<usize>],
         routes: &P,
         params: &mut Captures,
-    ) -> Result<Option<usize>, Utf8Error> {
+        invalid: &mut Option<Utf8Error>,
+    ) -> Option<usize> {
         if self.candidates.is_empty() {
-            return Ok(None);
+            return None;
         }
         params.clear();
         for range in ranges {
-            params.push(Param::decode(path, range.clone())?);
+            match Param::decode(path, range.clone()) {
+                Ok(param) => params.push(param),
+                Err(error) => {
+                    invalid.get_or_insert(error);
+                    return None;
+                }
+            }
         }
-        Ok(self
-            .candidates
+        self.candidates
             .iter()
             .find(|candidate| {
                 routes
@@ -306,7 +318,7 @@ impl Node {
                     .zip(params.iter())
                     .all(|(capture, value)| capture.matches(value.value(path)))
             })
-            .map(|candidate| candidate.id))
+            .map(|candidate| candidate.id)
     }
 }
 

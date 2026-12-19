@@ -1,24 +1,54 @@
 //! Cookies, for small values the browser keeps between requests, such as a
 //! theme or a dismissed banner.
 //!
-//! Read a cookie with [`RequestExt::cookie`](super::RequestExt::cookie), and
-//! send one with [`ResponseExt::with_cookie`](super::ResponseExt::with_cookie),
-//! as a `(name, value)` pair or a [`Cookie`] with attributes. Remove one with
-//! [`ResponseExt::without_cookie`](super::ResponseExt::without_cookie).
+//! Declare a cookie as a type with [`#[derive(Cookie)]`](macro@Cookie), which
+//! names it, sets its attributes, and encrypts it unless it's `plain`. Read it
+//! with [`RequestExt::cookie`](super::RequestExt::cookie), send it with
+//! [`ResponseExt::with_cookie`](super::ResponseExt::with_cookie), and remove
+//! it with [`ResponseExt::without_cookie`](super::ResponseExt::without_cookie)
+//! and its [`removal`](TypedCookie::removal):
+//!
+//! ```rust
+//! use kavi::http::{Request, RequestExt, ResponseExt, Text, cookie::{Cookie, TypedCookie}};
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Clone, Copy, Cookie, Serialize, Deserialize)]
+//! #[cookie(name = "theme", forever, plain, http_only = false)]
+//! #[serde(rename_all = "lowercase")]
+//! enum Theme {
+//!     Light,
+//!     Dark,
+//! }
+//!
+//! #[derive(Cookie, Serialize, Deserialize)]
+//! #[cookie(name = "tour", max_age = "30d")]
+//! struct Tour {
+//!     step: u8,
+//! }
+//!
+//! async fn toggle_theme(request: &mut Request) -> impl kavi::http::IntoResponse {
+//!     let theme = match request.cookie::<Theme>() {
+//!         Some(Theme::Dark) => Theme::Light,
+//!         _ => Theme::Dark,
+//!     };
+//!     Text("Saved").with_cookie(theme).without_cookie(Tour::removal())
+//! }
+//! ```
+//!
+//! Cookies whose names aren't known until run time, or that scripts and other
+//! services set, are read with
+//! [`RequestExt::cookie_named`](super::RequestExt::cookie_named) and sent as
+//! a `(name, value)` pair or a [`Cookie`](struct@Cookie) built with [`Cookie::new`]:
 //!
 //! ```rust
 //! use jiff::ToSpan;
 //! use kavi::http::{Request, RequestExt, ResponseExt, Text, cookie::Cookie};
 //!
-//! async fn toggle_theme(request: &mut Request) -> impl kavi::http::IntoResponse {
-//!     let theme = match request.cookie("theme").as_deref() {
-//!         Some("dark") => "light",
-//!         _ => "dark",
-//!     };
-//!     Text(theme)
-//!         .with_cookie(("theme", theme))
-//!         .with_cookie(Cookie::new("remember", "1").max_age(30.days()))
-//!         .without_cookie("tour")
+//! async fn track(request: &mut Request) -> impl kavi::http::IntoResponse {
+//!     let campaign = request.cookie_named("campaign").unwrap_or_default();
+//!     Text(campaign)
+//!         .with_cookie(Cookie::new("campaign", "spring").max_age(30.days()))
+//!         .without_cookie("referrer")
 //! }
 //! ```
 //!
@@ -29,14 +59,20 @@
 //! `session` feature, the defaults are `Path=/`, `SameSite=Lax`, and `Secure`
 //! when `APP_URL` uses `https`.
 //!
-//! Routes behind [`encrypt_cookies`],
-//! which the [`web`](super::middleware::web) group starts with, encrypt the
-//! cookies they send and decrypt the cookies the browser sends back.
-//! Elsewhere, cookies are sent and read as they are.
+//! Typed cookies are encrypted wherever they're sent, with the application's
+//! `APP_KEY`. Cookies named with strings are encrypted on routes behind
+//! [`encrypt_cookies`], which the [`web`](super::middleware::web) group
+//! starts with, and sent and read as they are elsewhere.
 
 mod encryption;
+mod typed;
+mod value;
 
 pub use encryption::{CookieOptions, encrypt_cookies};
+pub use kavi_macros::Cookie;
+pub use typed::TypedCookie;
+pub(crate) use typed::generated;
+pub(crate) use typed::read as read_typed;
 
 use std::time::{Duration, SystemTime};
 
@@ -47,7 +83,13 @@ use http::{
 use jiff::{Timestamp, ZonedArithmetic, tz::TimeZone};
 
 use crate::http::{Request, Response};
-use crate::{Error, config::AppConfig, context, crypt::Encrypter, service::ServiceRef};
+use crate::{
+    Error,
+    config::AppConfig,
+    context,
+    crypt::{Encrypter, KeyError},
+    service::ServiceRef,
+};
 
 /// The longest lifetime browsers keep a cookie for: 400 days.
 const FOREVER: Duration = Duration::from_secs(400 * 24 * 60 * 60);
@@ -71,12 +113,33 @@ const FOREVER: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 /// defaults when it's sent, and it's `HttpOnly` unless it says otherwise.
 #[derive(Clone, Debug)]
 #[must_use = "a cookie does nothing unless it's attached to a response"]
-pub struct Cookie(cookie::Cookie<'static>);
+pub struct Cookie {
+    inner: cookie::Cookie<'static>,
+    mode: Mode,
+    /// Why a typed cookie's value couldn't be written, reported when it's sent.
+    failure: Option<value::ValueError>,
+}
+
+/// Whether a queued cookie is encrypted when it's sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// A cookie named with a string: encrypted inside [`encrypt_cookies`]
+    /// unless its name is excepted, and sent as it is elsewhere.
+    Default,
+    /// A typed cookie that's encrypted wherever it's sent.
+    Encrypted,
+    /// A typed `plain` cookie, never encrypted.
+    Plain,
+}
 
 impl Cookie {
     /// Creates a cookie with a name and value, which lasts until the browser closes.
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
-        Self(cookie::Cookie::new(name.into(), value.into()))
+        Self {
+            inner: cookie::Cookie::new(name.into(), value.into()),
+            mode: Mode::Default,
+            failure: None,
+        }
     }
 
     /// Keeps the cookie for `lifetime`, such as `30.days()`, by setting its `Max-Age`.
@@ -89,7 +152,7 @@ impl Cookie {
         let lifetime = now.checked_add(lifetime).map_or(FOREVER, |until| {
             Duration::try_from(until.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
         });
-        self.0.set_max_age(lifetime);
+        self.inner.set_max_age(lifetime);
         self
     }
 
@@ -99,25 +162,25 @@ impl Cookie {
         let at = at.into();
         let at = Duration::try_from(at.duration_since(Timestamp::UNIX_EPOCH))
             .map_or(SystemTime::UNIX_EPOCH, |since| SystemTime::UNIX_EPOCH + since);
-        self.0.set_expires(at);
+        self.inner.set_expires(at);
         self
     }
 
     /// Keeps the cookie for 400 days, the longest that browsers allow, by setting its `Max-Age`.
     pub fn forever(mut self) -> Self {
-        self.0.set_max_age(FOREVER);
+        self.inner.set_max_age(FOREVER);
         self
     }
 
     /// Sends the cookie only with requests for `path` and the paths under it.
     pub fn path(mut self, path: impl Into<String>) -> Self {
-        self.0.set_path(path.into());
+        self.inner.set_path(path.into());
         self
     }
 
     /// Sends the cookie to `domain` and its subdomains.
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
-        self.0.set_domain(domain.into());
+        self.inner.set_domain(domain.into());
         self
     }
 
@@ -126,14 +189,14 @@ impl Cookie {
     ///
     /// Without this call, the cookie follows the application's default.
     pub fn secure(mut self, secure: bool) -> Self {
-        self.0.set_secure(secure);
+        self.inner.set_secure(secure);
         self
     }
 
     /// Hides the cookie from JavaScript when `http_only` is `true`, or lets
     /// scripts read it when it's `false`. Cookies are `HttpOnly` by default.
     pub fn http_only(mut self, http_only: bool) -> Self {
-        self.0.set_http_only(http_only);
+        self.inner.set_http_only(http_only);
         self
     }
 
@@ -141,20 +204,20 @@ impl Cookie {
     ///
     /// Without this call, the cookie follows the application's default.
     pub fn same_site(mut self, same_site: SameSite) -> Self {
-        self.0.set_same_site(cookie::SameSite::from(same_site));
+        self.inner.set_same_site(cookie::SameSite::from(same_site));
         self
     }
 
     /// Returns the cookie's name.
     #[inline]
     pub fn name(&self) -> &str {
-        self.0.name()
+        self.inner.name()
     }
 
     /// Returns the cookie's value.
     #[inline]
     pub fn value(&self) -> &str {
-        self.0.value()
+        self.inner.value()
     }
 }
 
@@ -168,8 +231,8 @@ impl<N: Into<String>, V: Into<String>> From<(N, V)> for Cookie {
 /// The cookie that [`ResponseExt::without_cookie`](super::ResponseExt::without_cookie) removes.
 ///
 /// A removal is a name, which uses the default path and domain, or a
-/// [`Cookie`] with the path and domain it was set with. The browser deletes
-/// its copy only when both match. A bare name doesn't convert to a [`Cookie`],
+/// [`Cookie`](struct@Cookie) with the path and domain it was set with. The browser deletes
+/// its copy only when both match. A bare name doesn't convert to a [`Cookie`](struct@Cookie),
 /// so it can't be sent by mistake:
 ///
 /// ```compile_fail
@@ -204,7 +267,8 @@ impl From<&String> for Removal {
 
 impl From<Cookie> for Removal {
     fn from(mut cookie: Cookie) -> Self {
-        cookie.0.make_removal();
+        cookie.inner.make_removal();
+        cookie.failure = None;
         Self(cookie)
     }
 }
@@ -313,18 +377,19 @@ impl Defaults {
     /// be sent as a header.
     #[cfg(feature = "session")]
     pub(crate) fn header(&self, cookie: Cookie) -> Result<HeaderValue, Error> {
-        let mut cookie = cookie.0;
+        let mut cookie = cookie.inner;
         self.apply(&mut cookie);
         to_header(&cookie)
     }
 }
 
-/// A cookie that can't be sent as a `Set-Cookie` header, such as one whose
-/// path or domain holds a control character.
+/// A cookie that can't be sent, such as one whose path or domain holds a
+/// control character, or a typed cookie whose value can't be written.
 #[derive(Debug, thiserror::Error)]
-#[error("the `{name}` cookie isn't a valid `Set-Cookie` header")]
+#[error("the `{name}` cookie can't be sent: {reason}")]
 pub struct InvalidCookie {
     name: String,
+    reason: String,
 }
 
 /// Returns the cookie's `Set-Cookie` value.
@@ -332,6 +397,7 @@ fn to_header(cookie: &cookie::Cookie<'_>) -> Result<HeaderValue, Error> {
     HeaderValue::try_from(cookie.encoded().to_string()).map_err(|_| {
         Error::internal(InvalidCookie {
             name: cookie.name().to_owned(),
+            reason: "it isn't a valid `Set-Cookie` header".to_owned(),
         })
     })
 }
@@ -406,21 +472,35 @@ fn open(encrypter: &Encrypter, name: &str, value: &str) -> Option<String> {
     String::from_utf8(plaintext).ok()
 }
 
-/// Encrypts the cookies that [`encrypt_cookies`] sends.
+/// How [`send`] encrypts the cookies it sends.
 pub(crate) struct Sealer<'a> {
-    pub(crate) encrypter: &'a Encrypter,
-    pub(crate) except: &'a [String],
+    /// The application's encrypter, when `APP_KEY` is set.
+    pub(crate) encrypter: Option<&'a Encrypter>,
+    /// The names [`encrypt_cookies`] leaves unencrypted, inside it; `None`
+    /// outside it, where only encrypted typed cookies are encrypted.
+    pub(crate) except: Option<&'a [String]>,
 }
 
 impl Sealer<'_> {
-    /// Encrypts the cookie's value, unless it's excepted or removes the cookie.
-    fn seal(&self, cookie: &mut cookie::Cookie<'static>) -> Result<(), Error> {
+    /// Encrypts the cookie's value when its mode asks for it, unless it removes the cookie.
+    ///
+    /// # Errors
+    /// Returns a [`KeyError::Missing`] when an encrypted typed cookie is sent
+    /// without `APP_KEY`, or the error encrypting it.
+    fn seal(&self, cookie: &mut cookie::Cookie<'static>, mode: Mode) -> Result<(), Error> {
         let removes = cookie.value().is_empty() && cookie.max_age() == Some(Duration::ZERO);
-        if removes || self.except.iter().any(|name| name == cookie.name()) {
+        let encrypts = match mode {
+            Mode::Plain => false,
+            Mode::Encrypted => true,
+            Mode::Default => self
+                .except
+                .is_some_and(|except| !except.iter().any(|name| name == cookie.name())),
+        };
+        if removes || !encrypts {
             return Ok(());
         }
-        let sealed = self
-            .encrypter
+        let encrypter = self.encrypter.ok_or_else(|| Error::internal(KeyError::Missing))?;
+        let sealed = encrypter
             .seal(&purpose(cookie.name()), cookie.value().as_bytes())
             .map_err(Error::internal)?;
         cookie.set_value(sealed);
@@ -432,7 +512,7 @@ impl Sealer<'_> {
 ///
 /// [`http::Extensions`] requires `Clone + Send + Sync`, which this meets.
 #[derive(Clone, Default)]
-struct Pending(Vec<cookie::Cookie<'static>>);
+struct Pending(Vec<Cookie>);
 
 /// Queues a cookie on the response, to be sent when the request is finished.
 #[inline]
@@ -441,7 +521,7 @@ pub(crate) fn queue(response: &mut Response, cookie: Cookie) {
         .extensions_mut()
         .get_or_insert_with(Pending::default)
         .0
-        .push(cookie.0);
+        .push(cookie);
 }
 
 /// Reports whether the response has cookies queued.
@@ -453,27 +533,37 @@ pub(crate) fn has_pending(response: &Response) -> bool {
         .is_some_and(|pending| !pending.0.is_empty())
 }
 
-/// Sends the response's queued cookies as `Set-Cookie` headers, encrypted
-/// when a sealer is given.
+/// Sends the response's queued cookies as `Set-Cookie` headers, encrypted as
+/// the sealer and each cookie's mode say.
 ///
 /// Each cookie gets the defaults it doesn't set, and replaces a `Set-Cookie`
 /// already on the response, or queued before it, with the same name, path,
 /// and domain. Every header is built before any is added.
 ///
 /// # Errors
-/// Returns a `500` when a cookie can't be encrypted or sent as a header;
-/// the response's headers are then unchanged.
-pub(crate) fn send(response: &mut Response, defaults: &Defaults, sealer: Option<&Sealer<'_>>) -> Result<(), Error> {
+/// Returns a `500` when a cookie can't be encrypted or sent as a header, or
+/// a typed cookie's value can't be written; the response's headers are then
+/// unchanged.
+pub(crate) fn send(response: &mut Response, defaults: &Defaults, sealer: &Sealer<'_>) -> Result<(), Error> {
     let Some(Pending(queued)) = response.extensions_mut().remove::<Pending>() else {
         return Ok(());
     };
     let mut sent: Vec<(cookie::Cookie<'static>, HeaderValue)> = Vec::with_capacity(queued.len());
-    for mut cookie in queued {
+    for Cookie {
+        inner: mut cookie,
+        mode,
+        failure,
+    } in queued
+    {
+        if let Some(failure) = failure {
+            return Err(Error::internal(InvalidCookie {
+                name: cookie.name().to_owned(),
+                reason: failure.to_string(),
+            }));
+        }
         defaults.apply(&mut cookie);
         let id = cookie.clone();
-        if let Some(sealer) = sealer {
-            sealer.seal(&mut cookie)?;
-        }
+        sealer.seal(&mut cookie, mode)?;
         let header = to_header(&cookie)?;
         sent.retain(|(earlier, _)| !same_cookie(earlier, &id));
         sent.push((id, header));
@@ -501,12 +591,26 @@ pub(crate) fn send(response: &mut Response, defaults: &Defaults, sealer: Option<
     Ok(())
 }
 
-/// Sends the cookies still queued when the application finishes the request, unencrypted.
+/// Sends the cookies still queued when the application finishes the request.
+///
+/// Encrypted typed cookies are encrypted; every other cookie is sent as it is.
 pub(crate) async fn send_remaining(response: &mut Response) -> Result<(), Error> {
-    if !has_pending(response) {
+    let Some(pending) = response.extensions().get::<Pending>() else {
+        return Ok(());
+    };
+    if pending.0.is_empty() {
         return Ok(());
     }
-    send(response, &Defaults::current().await, None)
+    let encrypter = if pending.0.iter().any(|cookie| cookie.mode == Mode::Encrypted) {
+        context::installed().and_then(|context| context.app().services.built::<Encrypter>().ok())
+    } else {
+        None
+    };
+    let sealer = Sealer {
+        encrypter: encrypter.as_deref(),
+        except: None,
+    };
+    send(response, &Defaults::current().await, &sealer)
 }
 
 /// Reports whether two cookies have the same name, path, and domain, so one replaces the other.

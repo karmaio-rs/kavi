@@ -67,10 +67,10 @@ pub async fn encrypt_cookies(
     let mut response = next.run(request).await;
     if has_pending(&response) {
         let sealer = Sealer {
-            encrypter,
-            except: &options.except,
+            encrypter: Some(encrypter),
+            except: Some(&options.except),
         };
-        send(&mut response, &Defaults::current().await, Some(&sealer))?;
+        send(&mut response, &Defaults::current().await, &sealer)?;
     }
     Ok(response)
 }

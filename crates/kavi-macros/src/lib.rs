@@ -6,6 +6,7 @@ use proc_macro::TokenStream;
 use syn::{DeriveInput, ItemFn, parse_macro_input};
 
 mod attributes;
+mod cookie;
 mod generics;
 mod handler;
 mod http_status;
@@ -221,6 +222,39 @@ pub fn resource(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(HttpStatus, attributes(status, http_status))]
 pub fn derive_http_status(input: TokenStream) -> TokenStream {
     http_status::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Implements `kavi::http::cookie::TypedCookie`, making a type a cookie read
+/// with `request.cookie::<T>()` and sent with `with_cookie(value)`.
+///
+/// `#[cookie(name = "theme")]` names the cookie; the name is required, so
+/// renaming the type never changes it. The other options declare the cookie's
+/// attributes: `path = "/admin"`, `domain = "example.com"`, `secure`,
+/// `http_only = false`, `same_site = "lax"`, `"strict"`, or `"none"`, and
+/// either `max_age = "30d"` (a jiff duration) or `forever` (400 days).
+/// Attributes left out take the application's defaults when the cookie is
+/// sent. `same_site = "none"` and names prefixed `__Secure-` need `secure`,
+/// and names prefixed `__Host-` also need `path = "/"` and no `domain`, since
+/// browsers drop such cookies otherwise.
+///
+/// The cookie is encrypted with the application's `APP_KEY` on every route,
+/// and a value a visitor changed reads as `None`. `plain` sends it
+/// unencrypted, for a cookie scripts read. `crate = "framework_alias"`
+/// supports a renamed Kavi crate.
+///
+/// The type also derives `Serialize` and `Deserialize`, and its shape picks
+/// the value's format: a fieldless enum or a one-field tuple struct is sent
+/// as plain text, such as `dark`, and a struct with named fields, a tuple
+/// struct with more fields, or an enum with data is sent as JSON. Plain text
+/// holds strings, numbers, bools, chars, unit variants, and `Option`s of
+/// them; a one-field tuple struct around anything else fails the response
+/// when it's sent. Typed cookies take no lifetimes or type parameters, and
+/// unit structs aren't cookies, because they carry no value.
+#[proc_macro_derive(Cookie, attributes(cookie))]
+pub fn derive_cookie(input: TokenStream) -> TokenStream {
+    cookie::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

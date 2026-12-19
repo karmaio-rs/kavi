@@ -21,6 +21,7 @@ edition.workspace = true
 proc-macro = true
 
 [dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full", "visit", "visit-mut"] }

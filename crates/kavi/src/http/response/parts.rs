@@ -64,8 +64,9 @@ pub trait ResponseExt: IntoResponse + Sized {
         WithParts::new(self).with_headers(headers)
     }
 
-    /// Sends a cookie with the response: a `(name, value)` pair or a
-    /// [`Cookie`] with attributes.
+    /// Sends a cookie with the response: a value of a type deriving
+    /// [`Cookie`](macro@crate::http::cookie::Cookie), a `(name, value)` pair,
+    /// or a [`Cookie`](struct@Cookie) with attributes.
     ///
     /// It replaces a cookie the response already sends with the same name,
     /// path, and domain. Available with the `cookies` feature.
@@ -77,8 +78,9 @@ pub trait ResponseExt: IntoResponse + Sized {
     /// Removes a browser cookie by sending an expired one.
     ///
     /// A name uses the default path and domain. To match a cookie set with
-    /// another path or domain, pass a [`Cookie`] with them. Available with the
-    /// `cookies` feature.
+    /// another path or domain, pass a [`Cookie`](struct@Cookie) with them, or
+    /// a typed cookie's [`removal`](crate::http::cookie::TypedCookie::removal),
+    /// which has them. Available with the `cookies` feature.
     #[cfg(feature = "cookies")]
     fn without_cookie(self, cookie: impl Into<Removal>) -> WithParts<Self> {
         WithParts::new(self).without_cookie(cookie)

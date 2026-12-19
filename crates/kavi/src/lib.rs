@@ -199,6 +199,12 @@ pub mod __private {
         pub use crate::config::generated::*;
     }
 
+    /// Support for `#[derive(Cookie)]`.
+    #[cfg(feature = "cookies")]
+    pub mod cookie {
+        pub use crate::http::cookie::generated::*;
+    }
+
     /// Support for `#[derive(Input)]`.
     pub mod decode {
         pub use crate::http::input::decode::generated::*;

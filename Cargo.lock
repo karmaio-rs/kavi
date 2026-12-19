@@ -578,6 +578,7 @@ dependencies = [
 name = "kavi-macros"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "percent-encoding",
  "proc-macro2",
  "quote",

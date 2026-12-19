@@ -383,16 +383,47 @@ pub trait RequestExt {
     /// ```
     fn transform_input(&mut self, transform: impl Fn(&str, String) -> Option<String> + 'static);
 
-    /// Returns the value of a request cookie, or `None` when the browser
-    /// didn't send it.
+    /// Returns a typed request cookie, or `None` when the browser didn't send
+    /// it or its value doesn't fit the type.
     ///
-    /// Behind [`encrypt_cookies`](crate::http::cookie::encrypt_cookies),
-    /// the value is decrypted, and a value that fails to decrypt, such as one
-    /// a visitor changed, is `None`. Cookies the response sends aren't
-    /// visible here. When the browser sends a name more than once, the first
-    /// value counts. Available with the `cookies` feature.
+    /// An encrypted cookie is decrypted, on any route, and a value that fails
+    /// to decrypt, such as one a visitor changed, is `None`. Cookies the
+    /// response sends aren't visible here. When the browser sends the name
+    /// more than once, the first value that decrypts and fits counts.
+    /// Available with the `cookies` feature.
+    ///
+    /// ```rust
+    /// use kavi::http::{Request, RequestExt, cookie::Cookie};
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// #[derive(Cookie, Serialize, Deserialize)]
+    /// #[cookie(name = "theme", forever, plain, http_only = false)]
+    /// #[serde(rename_all = "lowercase")]
+    /// enum Theme {
+    ///     Light,
+    ///     Dark,
+    /// }
+    ///
+    /// fn theme(request: &Request) -> Theme {
+    ///     request.cookie::<Theme>().unwrap_or(Theme::Light)
+    /// }
+    /// ```
     #[cfg(feature = "cookies")]
-    fn cookie(&self, name: &str) -> Option<String>;
+    fn cookie<T: crate::http::cookie::TypedCookie>(&self) -> Option<T>;
+
+    /// Returns the value of a request cookie by name, or `None` when the
+    /// browser didn't send it.
+    ///
+    /// Use it for cookies that aren't declared as types: ones scripts or
+    /// other services set, and names known only at run time. Behind
+    /// [`encrypt_cookies`](crate::http::cookie::encrypt_cookies), the value is
+    /// decrypted unless its name is excepted, and a value that fails to
+    /// decrypt is `None`; a `plain` typed cookie read by name there needs its
+    /// name excepted. Cookies the response sends aren't visible here. When the
+    /// browser sends a name more than once, the first value that decrypts
+    /// counts. Available with the `cookies` feature.
+    #[cfg(feature = "cookies")]
+    fn cookie_named(&self, name: &str) -> Option<String>;
 
     /// Returns the request's session.
     ///
@@ -689,7 +720,13 @@ impl RequestExt for Request {
 
     #[cfg(feature = "cookies")]
     #[inline]
-    fn cookie(&self, name: &str) -> Option<String> {
+    fn cookie<T: crate::http::cookie::TypedCookie>(&self) -> Option<T> {
+        super::cookie::read_typed(self)
+    }
+
+    #[cfg(feature = "cookies")]
+    #[inline]
+    fn cookie_named(&self, name: &str) -> Option<String> {
         super::cookie::read(self, name)
     }
 

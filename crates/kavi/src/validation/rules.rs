@@ -838,7 +838,7 @@ impl Day for jiff::civil::DateTime {
     }
 }
 
-impl Day for jiff::Zoned {
+impl Day for jiff::ZonedDateTime {
     #[inline]
     fn day(&self) -> jiff::civil::Date {
         self.with_time_zone(jiff::tz::TimeZone::UTC).date()
@@ -848,12 +848,12 @@ impl Day for jiff::Zoned {
 impl Day for jiff::Timestamp {
     #[inline]
     fn day(&self) -> jiff::civil::Date {
-        self.to_zoned(jiff::tz::TimeZone::UTC).date()
+        self.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
     }
 }
 
 fn today() -> jiff::civil::Date {
-    jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date()
+    jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
 }
 
 macro_rules! day_rules {

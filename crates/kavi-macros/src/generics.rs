@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident};
 use syn::{
-    BoundLifetimes, GenericParam, Generics, Lifetime, PredicateType, TraitBound, TypeBareFn, WherePredicate,
+    BoundLifetimes, GenericParam, Generics, Lifetime, PredicateType, TraitBound, TypeFnPtr, WherePredicate,
     visit::{self, Visit},
 };
 
@@ -108,9 +108,9 @@ impl<'a> Visit<'a> for FreeLifetimes {
         self.bound.truncate(previous);
     }
 
-    fn visit_type_bare_fn(&mut self, ty: &'a TypeBareFn) {
+    fn visit_type_fn_ptr(&mut self, ty: &'a TypeFnPtr) {
         let previous = self.bind(&ty.lifetimes);
-        visit::visit_type_bare_fn(self, ty);
+        visit::visit_type_fn_ptr(self, ty);
         self.bound.truncate(previous);
     }
 }

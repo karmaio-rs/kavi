@@ -196,7 +196,7 @@ impl Configuration {
     ///     views
     ///         .share("app_env", config.get::<kavi::config::AppConfig>().map(|app| app.env.as_str()))
     ///         .minijinja(|environment| {
-    ///             environment.add_function("year", || jiff::Zoned::now().year());
+    ///             environment.add_function("year", || jiff::ZonedDateTime::now().year());
     ///         });
     /// });
     /// ```

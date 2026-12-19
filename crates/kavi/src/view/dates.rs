@@ -1,7 +1,7 @@
 //! The `date`, `for_humans`, and `compact_for_humans` filters.
 
 use jiff::{
-    RoundMode, Span, SpanRelativeTo, SpanRound, Timestamp, Unit, Zoned,
+    RoundMode, Span, SpanRelativeTo, SpanRound, Timestamp, Unit, ZonedDateTime,
     civil::{Date, DateTime},
     fmt::friendly::{Designator, Direction, Spacing, SpanPrinter},
     tz::TimeZone,
@@ -14,7 +14,7 @@ use minijinja::{
 /// A point in time read from a template value.
 enum Moment {
     /// A date with a time, in the timezone it is displayed in.
-    Instant(Zoned),
+    Instant(ZonedDateTime),
     /// A date without a time.
     Day(Date),
 }
@@ -31,7 +31,7 @@ fn read(value: &Value, tz: &TimeZone) -> Result<Option<Moment>, Error> {
                 .as_i64()
                 .ok_or_else(|| invalid(format!("`{value}` isn't a Unix timestamp in whole seconds")))?;
             let timestamp = Timestamp::from_second(seconds).map_err(|error| invalid(error.to_string()))?;
-            Ok(Some(Moment::Instant(timestamp.to_zoned(tz.clone()))))
+            Ok(Some(Moment::Instant(timestamp.to_zoned_datetime(tz.clone()))))
         }
         ValueKind::String => {
             let text = value.as_str().unwrap_or_default().trim();
@@ -43,11 +43,11 @@ fn read(value: &Value, tz: &TimeZone) -> Result<Option<Moment>, Error> {
                 return Ok(Some(Moment::Day(date)));
             }
             if let Ok(timestamp) = text.parse::<Timestamp>() {
-                return Ok(Some(Moment::Instant(timestamp.to_zoned(tz.clone()))));
+                return Ok(Some(Moment::Instant(timestamp.to_zoned_datetime(tz.clone()))));
             }
             if let Ok(datetime) = text.parse::<DateTime>() {
                 let zoned = datetime
-                    .to_zoned(tz.clone())
+                    .to_zoned_datetime(tz.clone())
                     .map_err(|error| invalid(error.to_string()))?;
                 return Ok(Some(Moment::Instant(zoned)));
             }
@@ -97,7 +97,7 @@ pub(crate) fn for_humans(value: &Value, compact: bool) -> Result<Value, Error> {
     let text = match read(value, &TimeZone::UTC)? {
         None => return Ok(Value::from(())),
         Some(Moment::Instant(then)) => {
-            let now = Zoned::now().with_time_zone(TimeZone::UTC);
+            let now = ZonedDateTime::now().with_time_zone(TimeZone::UTC);
             let span = now.until((Unit::Year, &then)).map_err(invalid)?;
             match largest(span, &now, TIME_UNITS).map_err(invalid)? {
                 None => "just now".to_owned(),
@@ -105,7 +105,7 @@ pub(crate) fn for_humans(value: &Value, compact: bool) -> Result<Value, Error> {
             }
         }
         Some(Moment::Day(date)) => {
-            let today = Zoned::now().with_time_zone(TimeZone::UTC).date();
+            let today = ZonedDateTime::now().with_time_zone(TimeZone::UTC).date();
             let span = today.until((Unit::Year, date)).map_err(invalid)?;
             match largest(span, today, DATE_UNITS).map_err(invalid)? {
                 None => "today".to_owned(),

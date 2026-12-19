@@ -128,7 +128,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, lifetime: Lifetime
     if let Some(qualifier) = signature.constness {
         return Err(syn::Error::new_spanned(qualifier, "service factories cannot be const"));
     }
-    if let Some(qualifier) = signature.unsafety {
+    if let syn::Safety::Unsafe(qualifier) = &signature.safety {
         return Err(syn::Error::new_spanned(qualifier, "service factories must be safe"));
     }
     if let Some(abi) = &signature.abi {

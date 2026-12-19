@@ -1223,7 +1223,7 @@ described_leaves! {
     jiff::civil::Time => "The :attribute field must be a valid time.",
     jiff::civil::DateTime => "The :attribute field must be a valid date and time.",
     jiff::Timestamp => "The :attribute field must be a valid timestamp.",
-    jiff::Zoned => "The :attribute field must be a valid date and time with a time zone.",
+    jiff::ZonedDateTime => "The :attribute field must be a valid date and time with a time zone.",
     jiff::Span => "The :attribute field must be a valid duration.",
     jiff::SignedDuration => "The :attribute field must be a valid duration.",
 }

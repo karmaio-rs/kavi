@@ -80,7 +80,7 @@ use http::{
     HeaderMap, HeaderValue,
     header::{COOKIE, SET_COOKIE},
 };
-use jiff::{Timestamp, ZonedArithmetic, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTimeArithmetic, tz::TimeZone};
 
 use crate::http::{Request, Response};
 use crate::{
@@ -147,8 +147,8 @@ impl Cookie {
     /// Accepts a jiff [`Span`](jiff::Span) or
     /// [`SignedDuration`](jiff::SignedDuration). Calendar units count from now
     /// in UTC. A negative lifetime expires the cookie at once.
-    pub fn max_age(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
-        let now = Timestamp::now().to_zoned(TimeZone::UTC);
+    pub fn max_age(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        let now = Timestamp::now().to_zoned_datetime(TimeZone::UTC);
         let lifetime = now.checked_add(lifetime).map_or(FOREVER, |until| {
             Duration::try_from(until.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
         });
@@ -156,7 +156,7 @@ impl Cookie {
         self
     }
 
-    /// Keeps the cookie until a time, such as a [`jiff::Zoned`] or
+    /// Keeps the cookie until a time, such as a [`jiff::ZonedDateTime`] or
     /// [`Timestamp`], by setting its `Expires` attribute to the second.
     pub fn expires(mut self, at: impl Into<Timestamp>) -> Self {
         let at = at.into();

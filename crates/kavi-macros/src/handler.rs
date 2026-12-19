@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, BoundLifetimes, FnArg, GenericParam, ItemFn, Lifetime, LitStr, ParenthesizedGenericArguments, PatType,
-    Path, TraitBound, Type, TypeBareFn, TypeImplTrait, TypeInfer, TypeReference,
+    Path, TraitBound, Type, TypeFnPtr, TypeImplTrait, TypeInfer, TypeReference,
     parse::Parser,
     parse_quote,
     spanned::Spanned,
@@ -96,7 +96,7 @@ pub(super) fn expand(args: TokenStream, mut function: ItemFn, kind: Kind) -> syn
     if let Some(qualifier) = signature.constness {
         return Err(syn::Error::new_spanned(qualifier, "handler functions cannot be const"));
     }
-    if let Some(qualifier) = signature.unsafety {
+    if let syn::Safety::Unsafe(qualifier) = &signature.safety {
         return Err(syn::Error::new_spanned(qualifier, "handler functions must be safe"));
     }
     if let Some(abi) = &signature.abi {
@@ -476,10 +476,10 @@ impl<'a> Visit<'a> for DependencyType {
         visit::visit_type_reference(self, ty);
     }
 
-    fn visit_type_bare_fn(&mut self, ty: &'a TypeBareFn) {
+    fn visit_type_fn_ptr(&mut self, ty: &'a TypeFnPtr) {
         let previous = self.bind_lifetimes(&ty.lifetimes);
         self.elision += 1;
-        visit::visit_type_bare_fn(self, ty);
+        visit::visit_type_fn_ptr(self, ty);
         self.elision -= 1;
         self.lifetimes.truncate(previous);
     }

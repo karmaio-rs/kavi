@@ -184,7 +184,7 @@ checked_self! {
     IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr,
     UploadedFile,
     jiff::civil::Date, jiff::civil::Time, jiff::civil::DateTime,
-    jiff::Timestamp, jiff::Zoned, jiff::Span, jiff::SignedDuration,
+    jiff::Timestamp, jiff::ZonedDateTime, jiff::Span, jiff::SignedDuration,
 }
 
 #[cfg(feature = "uuid")]
